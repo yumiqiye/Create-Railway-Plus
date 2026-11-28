@@ -21,45 +21,111 @@ import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import qingjiang.railway.RailwayConfig;
 
-/** 模组自带闸机方块：外观保留原 CRH 两类闸机，逻辑仍支持进站 / 检票 / 出站三模式。 */
+/**
+ * 模组自带闸机方块。碰撞箱坐标照搬原 Hexie 模组：
+ * 普通闸机（gate_a，TurnstileBlock）与 CR 闸机（gate_b，TurnstileCRBlock）各用一套朝向 × 开/关 形状表。
+ * 注意 {@link Block#box} 接收的是像素坐标（0~16，内部自动除以 16），不要与 Shapes.box 的方块坐标混用。
+ */
 public class RailwayGateBlock extends Block {
     public static final BooleanProperty OPEN = BlockStateProperties.OPEN;
     public static final EnumProperty<Direction> FACING = BlockStateProperties.HORIZONTAL_FACING;
 
+    /** true = CR 闸机（gate_b），false = 普通闸机（gate_a）。 */
+    private final boolean cr;
+
     public RailwayGateBlock(Properties properties) {
+        this(properties, false);
+    }
+
+    public RailwayGateBlock(Properties properties, boolean cr) {
         super(properties);
+        this.cr = cr;
         registerDefaultState(stateDefinition.any()
                 .setValue(FACING, Direction.NORTH)
                 .setValue(OPEN, false));
     }
 
-    /** 像素(0~16)换算为方块坐标(0~1)的系数。 */
-    private static final double P = 1.0 / 16.0;
+    // ------------------------------------------------------------------
+    // 普通闸机（TurnstileBlock）形状表，像素坐标
+    // ------------------------------------------------------------------
 
-    /** 固定箱体：两侧立柱/机身，无论开关都保留碰撞。 */
-    private static VoxelShape fixedShape(Direction facing) {
-        if (facing.getAxis() == Direction.Axis.Z) {
-            return Shapes.or(
-                    Shapes.box(0, 0, 0, 3.5 * P, 14 * P, 1),
-                    Shapes.box(12.5 * P, 0, 0, 1, 14 * P, 1));
-        }
-        return Shapes.or(
-                Shapes.box(0, 0, 0, 1, 14 * P, 3.5 * P),
-                Shapes.box(0, 0, 12.5 * P, 1, 14 * P, 1));
+    private static VoxelShape aOpen(Direction f) {
+        return switch (f) {
+            case NORTH -> Shapes.or(
+                    Block.box(0, 0, 0, 1.0, 14, 16),
+                    Block.box(12.5, 0, 0, 16, 14, 16));
+            case SOUTH -> Shapes.or(
+                    Block.box(0, 0, 0, 3.5, 14, 16),
+                    Block.box(15.0, 0, 0, 16, 14, 16));
+            case EAST -> Shapes.or(
+                    Block.box(0, 0, 0, 16, 14, 1.0),
+                    Block.box(0, 0, 12.5, 16, 14, 16));
+            default -> Shapes.or( // WEST
+                    Block.box(0, 0, 0, 16, 14, 3.5),
+                    Block.box(0, 0, 15.0, 16, 14, 16));
+        };
     }
 
-    /** 活动门栏：关闭时横在通道中间阻挡，放行后随 OPEN 消失。 */
-    private static VoxelShape gateBarShape(Direction facing) {
-        if (facing.getAxis() == Direction.Axis.Z) {
-            return Shapes.box(3.5 * P, 5 * P, 9.25 * P, 12.5 * P, 10 * P, 9.75 * P);
-        }
-        return Shapes.box(9.25 * P, 5 * P, 3.5 * P, 9.75 * P, 10 * P, 12.5 * P);
+    private static VoxelShape aClosed(Direction f) {
+        return switch (f) {
+            case NORTH -> Shapes.or(
+                    Block.box(0, 0, 0, 1.0, 24, 16),
+                    Block.box(12.5, 0, 0, 16, 24, 16),
+                    Block.box(0, 0, 6.0, 16, 24, 10.0));
+            case SOUTH -> Shapes.or(
+                    Block.box(0, 0, 0, 3.5, 24, 16),
+                    Block.box(15.0, 0, 0, 16, 24, 16),
+                    Block.box(0, 0, 6.0, 16, 24, 10.0));
+            case EAST -> Shapes.or(
+                    Block.box(0, 0, 0, 16, 24, 1.0),
+                    Block.box(0, 0, 12.5, 16, 24, 16),
+                    Block.box(6.0, 0, 0, 10.0, 24, 16));
+            default -> Shapes.or( // WEST
+                    Block.box(0, 0, 0, 16, 24, 3.5),
+                    Block.box(0, 0, 15.0, 16, 24, 16),
+                    Block.box(6.0, 0, 0, 10.0, 24, 16));
+        };
     }
 
-    private static VoxelShape shape(BlockState state) {
+    // ------------------------------------------------------------------
+    // CR 闸机（TurnstileCRBlock）形状表，像素坐标；OPEN = 左右立柱，CLOSED 再加中间栏
+    // ------------------------------------------------------------------
+
+    private static VoxelShape bOpen(Direction f) {
+        return switch (f) {
+            case NORTH -> Shapes.or(
+                    Block.box(12.0, 0, -5.0, 16, 18, 21.0),
+                    Block.box(0, 0, -5.0, 1.0, 18, 21.0));
+            case SOUTH -> Shapes.or(
+                    Block.box(15.0, 0, -5.0, 16, 18, 21.0),
+                    Block.box(0, 0, -5.0, 4.0, 18, 21.0));
+            case EAST -> Shapes.or(
+                    Block.box(-5.0, 0, 15.0, 21.0, 18, 16),
+                    Block.box(-5.0, 0, 0, 21.0, 18, 4.0));
+            default -> Shapes.or( // WEST
+                    Block.box(-5.0, 0, 0, 21.0, 18, 1.0),
+                    Block.box(-5.0, 0, 12.0, 21.0, 18, 16));
+        };
+    }
+
+    private static VoxelShape bClosed(Direction f) {
+        VoxelShape open = bOpen(f);
+        VoxelShape bar = switch (f) {
+            case NORTH -> Block.box(1.0, 0, 6.0, 12.0, 18, 7.0);
+            case SOUTH -> Block.box(4.0, 0, 9.0, 15.0, 18, 10.0);
+            case EAST -> Block.box(6.0, 0, 4.0, 7.0, 18, 15.0);
+            default -> Block.box(9.0, 0, 1.0, 10.0, 18, 12.0);
+        };
+        return Shapes.or(open, bar);
+    }
+
+    private VoxelShape shape(BlockState state) {
         Direction facing = state.getValue(FACING);
-        VoxelShape fixed = fixedShape(facing);
-        return state.getValue(OPEN) ? fixed : Shapes.or(fixed, gateBarShape(facing));
+        boolean open = state.getValue(OPEN);
+        if (cr) {
+            return open ? bOpen(facing) : bClosed(facing);
+        }
+        return open ? aOpen(facing) : aClosed(facing);
     }
 
     @Override

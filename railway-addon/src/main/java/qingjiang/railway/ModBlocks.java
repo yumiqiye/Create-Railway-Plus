@@ -44,7 +44,7 @@ public final class ModBlocks {
 
     public static final DeferredBlock<Block> GATE_B = BLOCKS.registerBlock(
             "gate_b",
-            RailwayGateBlock::new,
+            p -> new RailwayGateBlock(p, true),
             BlockBehaviour.Properties.of()
                     .strength(2.0F, 3.0F)
                     .sound(SoundType.METAL)
