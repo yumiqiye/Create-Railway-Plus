@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import qingjiang.railway.RailwayAddon;
 import qingjiang.railway.RailwayWeb;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -19,7 +20,7 @@ public final class ScheduleBridge {
     public record Stop(String stationName, int dwellMin) {}
 
     public record BackendTrain(String trainNo, String fromStation, String toStation,
-                               String departTime, List<Stop> stops) {}
+                               String departTime, String platform, List<Stop> stops) {}
 
     private static final long REFRESH_INTERVAL_MS = 30_000L;
     private static volatile JsonArray cached = new JsonArray();
@@ -57,6 +58,7 @@ public final class ScheduleBridge {
                     RailwayWeb.str(o, "fromStationName", ""),
                     RailwayWeb.str(o, "toStationName", ""),
                     RailwayWeb.str(o, "departTime", ""),
+                    RailwayWeb.str(o, "platform", ""),
                     stops));
         }
         return out;
@@ -73,13 +75,42 @@ public final class ScheduleBridge {
         return "";
     }
 
-    /** 后台车站名 -> Create 站台 id（优先分组名，其次站台名）。 */
-    public static String matchPlatformId(String stationName, Map<String, DispatchBridge.PlatformView> platformById) {
+    /**
+     * 同一车站下的候选站台：空闲（无本站列车、无即将进站）优先，其次匹配站台号提示，
+     * 最后按站台名稳定排序。供兜底调车/终点派发在“规划失败”时依次换台重试。
+     */
+    public static List<DispatchBridge.PlatformView> platformsForStation(String stationName,
+            Map<String, DispatchBridge.PlatformView> platformById, String platformHint) {
         String name = stationName == null ? "" : stationName.trim();
-        if (name.isEmpty()) return "";
+        String hint = platformHint == null ? "" : platformHint.trim();
+        List<DispatchBridge.PlatformView> out = new ArrayList<>();
+        if (name.isEmpty()) return out;
         for (DispatchBridge.PlatformView p : platformById.values()) {
-            if (name.equals(p.groupName) || name.equals(p.name)) return p.id;
+            if (name.equals(p.groupName) || name.equals(p.name)) out.add(p);
         }
-        return "";
+        out.sort((a, b) -> {
+            int busyA = (a.present || a.imminent) ? 1 : 0;
+            int busyB = (b.present || b.imminent) ? 1 : 0;
+            if (busyA != busyB) return Integer.compare(busyA, busyB);
+            if (!hint.isEmpty()) {
+                boolean ha = a.name != null && a.name.contains(hint + "站台");
+                boolean hb = b.name != null && b.name.contains(hint + "站台");
+                if (ha != hb) return Boolean.compare(!ha, !hb);
+            }
+            return String.valueOf(a.name).compareTo(String.valueOf(b.name));
+        });
+        return out;
+    }
+
+    /** 后台车站名 -> Create 站台 id（取候选列表最优站台）。 */
+    public static String matchPlatformId(String stationName, Map<String, DispatchBridge.PlatformView> platformById) {
+        return matchPlatformId(stationName, platformById, "");
+    }
+
+    /** 后台车站名 -> Create 站台 id，platformHint 为后端站台号（如 "1"），用于同站多台时优先匹配。 */
+    public static String matchPlatformId(String stationName, Map<String, DispatchBridge.PlatformView> platformById,
+                                         String platformHint) {
+        List<DispatchBridge.PlatformView> list = platformsForStation(stationName, platformById, platformHint);
+        return list.isEmpty() ? "" : list.get(0).id;
     }
 }

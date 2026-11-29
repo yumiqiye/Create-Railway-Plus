@@ -77,40 +77,36 @@ public final class DispatchScheduler {
         for (ScheduleBridge.BackendTrain bt : backend) {
             String trainId = ScheduleBridge.matchTrainId(bt, trainById);
             boolean manualBound = !trainId.isEmpty();
+            List<DispatchBridge.PlatformView> starts = firstPlatforms(bt, platformById);
             if (!manualBound) {
-                trainId = ensureAssigned(bt, trainById, platformById, namedBound, cfg.assignLeadMin, now, log);
+                trainId = ensureAssigned(bt, trainById, platformById, starts, namedBound,
+                        cfg.assignLeadMin, now, log);
                 if (trainId.isEmpty()) continue;
             }
             DispatchBridge.TrainView t = trainById.get(trainId);
             if (t == null || t.derailed) continue;
 
-            // 兜底车底：尚未调入起点站时，本轮只负责把它调过去，不提前派发后续区段。
-            if (!manualBound) {
-                String startPid = firstPlatformId(bt, platformById);
-                if (!startPid.isEmpty() && !startPid.equals(t.stationId)) continue;
-            }
+            // 兜底车底：尚未到达起点站候选站台时，本轮只负责把它调过去，不提前派发后续区段。
+            if (!manualBound && !arrivedAtPlatform(t, starts)) continue;
 
             List<ScheduleBridge.Stop> stops = bt.stops();
             boolean multiStop = stops != null && stops.size() >= 2;
             List<String> pids = new ArrayList<>();
             if (multiStop) {
-                for (ScheduleBridge.Stop s : stops) pids.add(ScheduleBridge.matchPlatformId(s.stationName(), platformById));
+                for (ScheduleBridge.Stop s : stops) {
+                    pids.add(ScheduleBridge.matchPlatformId(s.stationName(), platformById, bt.platform()));
+                }
                 if (pids.stream().anyMatch(String::isEmpty)) multiStop = false; // 有站台未匹配，回退终到派车
             }
 
-            String terminalPid = multiStop
-                    ? pids.get(pids.size() - 1)
-                    : ScheduleBridge.matchPlatformId(bt.toStation(), platformById);
+            List<DispatchBridge.PlatformView> ends = ScheduleBridge.platformsForStation(
+                    bt.toStation(), platformById, bt.platform());
             // 兜底车底到达终到站后释放回车底池。
-            if (!manualBound && !terminalPid.isEmpty() && terminalPid.equals(t.stationId)) {
-                releaseAssignment(bt.trainNo());
-            }
+            if (!manualBound && arrivedAtPlatform(t, ends)) releaseAssignment(bt.trainNo());
 
             if (!multiStop) {
-                if (!terminalPid.isEmpty()) {
-                    firePlanned(trainId, terminalPid, bt.departTime(), "后台车次",
-                            trainById, platformById, now, log, true);
-                }
+                firePlannedCandidates(trainId, ends, bt.departTime(), "后台车次",
+                        trainById, platformById, now, log, true);
                 continue;
             }
 
@@ -122,9 +118,24 @@ public final class DispatchScheduler {
             if (until != null && now < until) continue; // 仍在中间站停留
             // 首段按发车时刻放行；后续区段靠停留时间门控，不再用墙钟时刻拦截
             String time = current == 0 ? bt.departTime() : "";
-            firePlanned(trainId, pids.get(next), time, "后台车次(经停)",
-                    trainById, platformById, now, log, current == 0);
+            if (next == pids.size() - 1) {
+                // 下一为终到站：规划失败时自动改走同站其他候选站台
+                firePlannedCandidates(trainId, ends, time, "后台车次(经停)",
+                        trainById, platformById, now, log, current == 0);
+            } else {
+                firePlanned(trainId, pids.get(next), time, "后台车次(经停)",
+                        trainById, platformById, now, log, current == 0);
+            }
         }
+    }
+
+    /** 列车当前所在站台是否落在候选站台列表内（已到达才计入，正在调往不计）。 */
+    private static boolean arrivedAtPlatform(DispatchBridge.TrainView t, List<DispatchBridge.PlatformView> ps) {
+        if (t == null || ps == null || ps.isEmpty()) return false;
+        for (DispatchBridge.PlatformView p : ps) {
+            if (p.id.equals(t.stationId)) return true;
+        }
+        return false;
     }
 
     /** 列车当前所在/即将前往的经停站下标；匹配不到时默认始发站 0。 */
@@ -160,19 +171,32 @@ public final class DispatchScheduler {
     /**
      * 未被人工命名绑定的车次，从空闲车底池兜底选一辆担当：
      * 无客、无在途目的地、同维度；按距离起点站最近排序。提前 leadMin 分钟调入起点站。
+     * 双层回退：车底 × 起点站台；某车底/某站台规划不通时自动尝试下一个，全部失败才放弃，
+     * 且不在成功前预绑定，避免车底被一次失败永久卡死。
      */
     private String ensureAssigned(ScheduleBridge.BackendTrain bt,
             Map<String, DispatchBridge.TrainView> trainById,
             Map<String, DispatchBridge.PlatformView> platformById,
+            List<DispatchBridge.PlatformView> starts,
             Set<String> namedBound, int leadMin, long now, Consumer<String> log) {
         String no = bt.trainNo() == null ? "" : bt.trainNo().trim();
         if (no.isEmpty()) return "";
 
         String existing = assignedTrain.get(no);
         if (existing != null) {
-            DispatchBridge.TrainView t = trainById.get(existing);
-            if (t != null && !t.derailed) return existing;
-            releaseAssignment(no); // 原担当车已不在/脱轨，清绑定重选
+            DispatchBridge.TrainView et = trainById.get(existing);
+            if (et != null && !et.derailed) {
+                if (arrivedAtPlatform(et, starts)) return existing;
+                // 既有担当车尚未到起点站：再尝试候选站台；仍失败则释放纳入重选。
+                for (DispatchBridge.PlatformView p : starts) {
+                    JsonObject r = DispatchBridge.setDestination(existing, p.id);
+                    if (r != null && r.has("ok") && r.get("ok").getAsBoolean()) {
+                        log.accept("[兜底车底] " + no + " 复用 " + et.name + " 调往起点站 " + p.name);
+                        return existing;
+                    }
+                }
+            }
+            releaseAssignment(no); // 原担当车已不在/脱轨/调不到，清绑定重选
         }
 
         long planned = plannedMillisToday(bt.departTime(), now);
@@ -182,13 +206,12 @@ public final class DispatchScheduler {
         }
         if (leadMin > 0 && now < planned - leadMin * 60_000L) return ""; // 未到提前调车窗口
 
-        String startPid = firstPlatformId(bt, platformById);
-        if (startPid.isEmpty()) {
+        if (starts.isEmpty()) {
             logOnce(no + "|start", log, "[兜底车底] " + no + " 起点站「" + bt.fromStation()
                     + "」未匹配到 Create 站台（核对后台车站名与站台分组/方块名一致）");
             return "";
         }
-        DispatchBridge.PlatformView start = platformById.get(startPid);
+        DispatchBridge.PlatformView start0 = starts.get(0);
 
         int used = 0, onboard = 0, wrongDim = 0, enRoute = 0;
         List<DispatchBridge.TrainView> candidates = new ArrayList<>();
@@ -197,7 +220,7 @@ public final class DispatchScheduler {
             if (namedBound.contains(t.id) || assignedToTrain.containsKey(t.id)) { used++; continue; }
             if (t.derailed) { used++; continue; }
             if (t.passengers != 0) { onboard++; continue; } // 有客不参与
-            if (start != null && !start.dimension.equals(t.dimension)) { wrongDim++; continue; }
+            if (!start0.dimension.equals(t.dimension)) { wrongDim++; continue; }
             // 目的地已就是当前所在站（到站待命）视为空闲；仍在途（目的地≠当前站）才排除。
             boolean idle = t.nextStationId == null || t.nextStationId.isEmpty()
                     || (t.stationId != null && !t.stationId.isEmpty() && t.stationId.equals(t.nextStationId));
@@ -210,35 +233,42 @@ public final class DispatchScheduler {
                     + "｜在途 " + enRoute + "）");
             return "";
         }
-        candidates.sort(Comparator.comparingDouble(t -> distance(t, start)));
-        DispatchBridge.TrainView pick = candidates.get(0);
+        candidates.sort(Comparator.comparingDouble(t -> distance(t, start0)));
 
-        assignedTrain.put(no, pick.id);
-        assignedToTrain.put(pick.id, no);
-
-        JsonObject result = DispatchBridge.setDestination(pick.id, startPid);
-        boolean ok = result != null && result.has("ok") && result.get("ok").getAsBoolean();
-        DispatchBridge.PlatformView p = platformById.get(startPid);
-        String name = p != null ? p.name : startPid;
-        if (ok) {
-            log.accept("[兜底车底] " + no + " 选用 " + pick.name + " 并调往起点站 " + name);
-        } else {
-            String reason = result != null && result.has("message")
-                    ? result.get("message").getAsString() : "未知原因";
-            logOnce(no + "|assign", log, "[兜底车底] " + no + " 选车失败：" + pick.name + " -> " + name + "（" + reason + "）");
+        String lastReason = "未知原因";
+        DispatchBridge.TrainView picked = null;
+        DispatchBridge.PlatformView pickedP = null;
+        for (DispatchBridge.TrainView t : candidates) {
+            for (DispatchBridge.PlatformView p : starts) {
+                JsonObject r = DispatchBridge.setDestination(t.id, p.id);
+                boolean ok = r != null && r.has("ok") && r.get("ok").getAsBoolean();
+                if (ok) { picked = t; pickedP = p; break; }
+                lastReason = r != null && r.has("message") ? r.get("message").getAsString() : lastReason;
+            }
+            if (picked != null) break;
         }
-        return pick.id;
+        if (picked == null) {
+            logOnce(no + "|assign", log, "[兜底车底] " + no + " 选车/调站失败（候选车底 " + candidates.size()
+                    + "｜候选站台 " + starts.size() + "）：" + lastReason);
+            return "";
+        }
+
+        assignedTrain.put(no, picked.id);
+        assignedToTrain.put(picked.id, no);
+        log.accept("[兜底车底] " + no + " 选用 " + picked.name + " 调往起点站 " + pickedP.name);
+        return picked.id;
     }
 
-    /** 车次始发站台：优先经停站第一站，缺失回退后台出发站。 */
-    private static String firstPlatformId(ScheduleBridge.BackendTrain bt,
+    /** 车次始发候选站台：优先经停站第一站，缺失回退后台出发站。 */
+    private static List<DispatchBridge.PlatformView> firstPlatforms(ScheduleBridge.BackendTrain bt,
             Map<String, DispatchBridge.PlatformView> platformById) {
         List<ScheduleBridge.Stop> stops = bt.stops();
         if (stops != null && !stops.isEmpty()) {
-            String pid = ScheduleBridge.matchPlatformId(stops.get(0).stationName(), platformById);
-            if (!pid.isEmpty()) return pid;
+            List<DispatchBridge.PlatformView> list = ScheduleBridge.platformsForStation(
+                    stops.get(0).stationName(), platformById, bt.platform());
+            if (!list.isEmpty()) return list;
         }
-        return ScheduleBridge.matchPlatformId(bt.fromStation(), platformById);
+        return ScheduleBridge.platformsForStation(bt.fromStation(), platformById, bt.platform());
     }
 
     private static double distance(DispatchBridge.TrainView t, DispatchBridge.PlatformView p) {
@@ -258,6 +288,21 @@ public final class DispatchScheduler {
                              Map<String, DispatchBridge.TrainView> trainById,
                              Map<String, DispatchBridge.PlatformView> platformById,
                              long now, Consumer<String> log, boolean gateByTime) {
+        DispatchBridge.PlatformView single = platformById.get(platformId);
+        if (single == null) {
+            single = new DispatchBridge.PlatformView();
+            single.id = platformId;
+            single.name = platformId;
+        }
+        firePlannedCandidates(trainId, List.of(single), time, source, trainById, platformById, now, log, gateByTime);
+    }
+
+    /** 候选站台版本：规划/下发失败时自动改走同站其他候选站台，全部失败才记录调度失败。 */
+    private void firePlannedCandidates(String trainId, List<DispatchBridge.PlatformView> targets,
+                             String time, String source,
+                             Map<String, DispatchBridge.TrainView> trainById,
+                             Map<String, DispatchBridge.PlatformView> platformById,
+                             long now, Consumer<String> log, boolean gateByTime) {
         DispatchBridge.TrainView t = trainById.get(trainId);
         if (t == null) {
             logOnce(trainId + "|", log, "[" + source + "] 时刻表未匹配到列车：" + shortId(trainId)
@@ -265,37 +310,40 @@ public final class DispatchScheduler {
             return;
         }
         if (t.derailed) return;
-
-        String today = LocalDate.ofInstant(Instant.ofEpochMilli(now), ZoneId.systemDefault()).toString();
-        String key = trainId + "|" + platformId + "|" + today;
-        if (fired.contains(key)) return;
+        if (targets == null || targets.isEmpty()) return;
 
         if (gateByTime) {
             long planned = plannedMillisToday(time, now);
             if (planned < 0 || now < planned) return;
         }
 
-        // 已经在该站台或目的地已是该站台，只标记不再重复下发
-        if (platformId.equals(t.nextStationId) || platformId.equals(t.stationId)) {
-            fired.add(key);
-            return;
+        String today = LocalDate.ofInstant(Instant.ofEpochMilli(now), ZoneId.systemDefault()).toString();
+        String lastReason = "未知原因";
+        DispatchBridge.PlatformView chosen = null;
+        boolean alreadyThere = false;
+        for (DispatchBridge.PlatformView p : targets) {
+            String key = trainId + "|" + p.id + "|" + today;
+            if (fired.contains(key)) { chosen = p; alreadyThere = true; break; }
+            // 已经在该站台或目的地已是该站台，只标记不再重复下发
+            if (p.id.equals(t.nextStationId) || p.id.equals(t.stationId)) {
+                fired.add(key); chosen = p; alreadyThere = true; break;
+            }
+            JsonObject result = DispatchBridge.setDestination(trainId, p.id);
+            boolean ok = result != null && result.has("ok") && result.get("ok").getAsBoolean();
+            if (ok) { fired.add(key); chosen = p; break; }
+            lastReason = result != null && result.has("message") ? result.get("message").getAsString() : lastReason;
         }
 
-        boolean knownPlatform = platformById.containsKey(platformId);
-        JsonObject result = DispatchBridge.setDestination(trainId, platformId);
-        boolean ok = result != null && result.has("ok") && result.get("ok").getAsBoolean();
-        if (ok) {
-            fired.add(key);
-            DispatchBridge.PlatformView p = platformById.get(platformId);
-            String name = p != null ? p.name : platformId;
-            log.accept("[" + source + "] 自动调度：" + t.name + " -> " + name);
-        } else {
-            String reason = result != null && result.has("message")
-                    ? result.get("message").getAsString() : "未知原因";
+        if (chosen == null) {
+            DispatchBridge.PlatformView p0 = targets.get(0);
+            boolean knownPlatform = platformById.containsKey(p0.id);
+            String reason = lastReason;
             if (!knownPlatform) reason = "调度台站台列表中未找到该站台；" + reason;
-            DispatchBridge.PlatformView p = platformById.get(platformId);
-            String name = p != null ? p.name : platformId;
-            logOnce(key, log, "[" + source + "] 调度失败：" + t.name + " -> " + name + "（" + reason + "）");
+            logOnce(trainId + "|" + p0.id, log, "[" + source + "] 调度失败：" + t.name + " -> " + p0.name + "（" + reason + "）");
+            return;
+        }
+        if (!alreadyThere) {
+            log.accept("[" + source + "] 自动调度：" + t.name + " -> " + chosen.name);
         }
     }
 
