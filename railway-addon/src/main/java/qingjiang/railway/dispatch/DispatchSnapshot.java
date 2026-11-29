@@ -47,6 +47,26 @@ public final class DispatchSnapshot {
         etaCache = next;
     }
 
+    /** 供车载走字屏等服务端复用：按 10 秒 ETA 缓存推算预计到站时刻，缺缓存回退即时估算。 */
+    public static String etaClockFor(DispatchBridge.TrainView t) {
+        if (t == null) return "--:--";
+        long now = System.currentTimeMillis();
+        long[] cached = etaCache.get(t.id);
+        double etaSeconds;
+        if (cached != null) {
+            long ageMs = Math.max(0, now - cached[1]);
+            etaSeconds = cached[0] < 0 ? -1 : Math.max(0, cached[0] - ageMs / 1000.0);
+        } else {
+            double speed = Math.abs(t.speed) * 20.0;
+            etaSeconds = -1;
+            if (t.distanceToDest > 0 && speed > 0.05) {
+                etaSeconds = t.distanceToDest / speed;
+            }
+        }
+        long etaMillis = etaSeconds < 0 ? -1 : now + (long) (etaSeconds * 1000);
+        return etaMillis < 0 ? "--:--" : CLOCK.format(Instant.ofEpochMilli(etaMillis));
+    }
+
     private DispatchSnapshot() {
     }
 

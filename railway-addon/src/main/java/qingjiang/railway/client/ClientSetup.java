@@ -24,5 +24,6 @@ public final class ClientSetup {
     public static void registerBlockEntityRenderers(EntityRenderersEvent.RegisterRenderers event) {
         event.registerBlockEntityRenderer(ModBlockEntities.GUIDE_SCREEN.get(), GuideScreenRenderer.PROVIDER);
         event.registerBlockEntityRenderer(ModBlockEntities.TV.get(), TvScreenRenderer.PROVIDER);
+        event.registerBlockEntityRenderer(ModBlockEntities.VEHICLE_DISPLAY.get(), VehicleDisplayRenderer.PROVIDER);
     }
 }

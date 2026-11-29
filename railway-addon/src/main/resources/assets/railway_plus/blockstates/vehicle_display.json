@@ -1,5 +1,8 @@
 {
   "variants": {
-    "": { "model": "railway_plus:block/vehicle_display" }
+    "facing=north": { "model": "railway_plus:block/vehicle_display" },
+    "facing=south": { "model": "railway_plus:block/vehicle_display", "y": 180 },
+    "facing=west": { "model": "railway_plus:block/vehicle_display", "y": 270 },
+    "facing=east": { "model": "railway_plus:block/vehicle_display", "y": 90 }
   }
 }

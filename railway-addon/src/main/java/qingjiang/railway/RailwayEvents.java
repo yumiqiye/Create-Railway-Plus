@@ -18,6 +18,7 @@ import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import qingjiang.railway.ModItems;
+import qingjiang.railway.block.VehicleDisplayUpdater;
 import qingjiang.railway.dispatch.DispatchConfig;
 import qingjiang.railway.dispatch.DispatchService;
 import qingjiang.railway.dispatch.DispatchSyncNet;
@@ -88,6 +89,9 @@ public final class RailwayEvents {
                 }
             }
             if (DispatchService.SERVICE != null) DispatchService.SERVICE.onEndTick(server);
+            if (tickCounter % 20 == 0) {
+                VehicleDisplayUpdater.tick(server);
+            }
         }
     }
 
