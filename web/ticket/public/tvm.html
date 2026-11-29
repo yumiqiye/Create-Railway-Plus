@@ -36,6 +36,13 @@
   .state.open { background:#e7f7ee; color:#1c8a4b; }
   .state.closed { background:#f0f3f7; color:#7b8798; }
   .empty { text-align:center; color:var(--muted); padding:60px 0; background:#fff; border-radius:12px; }
+  .train.soon { border:1px solid #e8a33d; background:#fff8ec; }
+  .soon-tag { display:inline-block; background:#e8732a; color:#fff; font-size:11px; padding:2px 8px; border-radius:999px; margin-left:6px; white-space:nowrap; }
+  .ad-strip { display:flex; gap:12px; overflow-x:auto; padding:0 20px; margin-top:14px; }
+  .ad-card { min-width:240px; max-width:320px; background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px 14px; box-shadow:0 2px 8px #123a6b10; }
+  .ad-card .ad-title { font-weight:700; color:var(--blue); font-size:14px; }
+  .ad-card .ad-text { font-size:13px; color:var(--muted); margin-top:4px; line-height:1.6; }
+  .ad-card a { color:var(--blue2); text-decoration:none; font-size:12px; }
   .mask { position:fixed; inset:0; background:#0c1b2dcc; display:none; align-items:center; justify-content:center; padding:20px; z-index:9; }
   .mask.show { display:flex; }
   .dialog { background:#fff; border-radius:14px; width:min(520px,100%); max-height:92vh; overflow:auto; padding:24px 26px; box-shadow:0 20px 60px #0004; }
@@ -84,6 +91,7 @@
   <div class="station" id="stationLine">正在读取车站…</div>
 </header>
 <div class="notice"><strong>公告</strong><span id="noticeText">正在加载公告…</span></div>
+<div class="ad-strip" id="adStrip"></div>
 
 <main>
   <div class="toolbar">
@@ -105,6 +113,10 @@
     <div class="two-col">
       <div class="field"><label>席别</label><select id="buySeat"></select></div>
       <div class="field"><label>行程类型</label><select id="buyTrip"><option value="single">单程</option><option value="round">往返</option></select></div>
+    </div>
+    <div class="two-col">
+      <div class="field"><label>上车站</label><select id="buyFrom"></select></div>
+      <div class="field"><label>下车站</label><select id="buyTo"></select></div>
     </div>
     <div class="field" id="returnField" style="display:none">
       <label>返程车次</label><select id="buyReturn"></select>
@@ -225,6 +237,12 @@
     metroEnabled: false,
     metroStation: false,
     metroCard: null,
+    today: '',
+    quickBoardingMinutes: 15,
+    ads: [],
+    pendingFrom: '',
+    pendingTo: '',
+    baseFare: 0,
   };
   var presetName = qs('name');
   var presetIdNo = qs('idNo');
@@ -283,6 +301,10 @@
       if (data.logoUrl) $('logo').src = data.logoUrl;
       $('stationLine').innerHTML = '当前车站<br><b style="font-size:18px">' + esc((data.station && data.station.name) || state.station) + '</b>';
       state.trains = data.trains || [];
+      state.today = data.today || today();
+      state.quickBoardingMinutes = Number(data.quickBoardingMinutes) || 15;
+      state.ads = data.ads || [];
+      renderAds();
       state.metroEnabled = data.metroEnabled === true;
       state.metroStation = data.metroStation === true;
       $('metroRechargeOpenBtn').style.display = (state.metroEnabled && state.metroStation) ? 'inline-block' : 'none';
@@ -296,10 +318,31 @@
     });
   }
 
+  function renderAds() {
+    var ads = state.ads || [];
+    $('adStrip').innerHTML = ads.map(function (a) {
+      var link = a.url ? '<a href="' + esc(a.url) + '" target="_blank" rel="noopener">查看详情</a>' : '';
+      return '<div class="ad-card"><div class="ad-title">' + esc(a.title) + '</div>' +
+        '<div class="ad-text">' + esc(a.text) + '</div>' + link + '</div>';
+    }).join('');
+  }
+
+  function minutesToDepart(t) {
+    if (!state.today || !t.departTime) return null;
+    var parts = String(t.departTime).split(':');
+    if (parts.length < 2) return null;
+    var dep = new Date(state.today + 'T' + parts[0].padStart(2, '0') + ':' + parts[1].padStart(2, '0') + ':00');
+    if (isNaN(dep.getTime())) return null;
+    return (dep.getTime() - Date.now()) / 60000;
+  }
+
   function renderTrains() {
     var html = state.trains.map(function (t, index) {
-      return '<div class="train">' +
-        '<div class="no">' + esc(t.trainNo) + '<small>' + esc(t.trainName || '') + '</small></div>' +
+      var diff = minutesToDepart(t);
+      var soon = diff != null && diff >= 0 && diff <= state.quickBoardingMinutes;
+      var soonLabel = soon ? '<span class="soon-tag">临发车 ' + Math.ceil(diff) + ' 分钟</span>' : '';
+      return '<div class="train' + (soon ? ' soon' : '') + '">' +
+        '<div class="no">' + esc(t.trainNo) + soonLabel + '<small>' + esc(t.trainName || '') + '</small></div>' +
         '<div class="route"><span>' + esc(t.fromStationName) + '</span><span class="arrow">→</span><span>' + esc(t.toStationName) + '</span></div>' +
         '<div class="time">' + esc(t.departTime) + '<small>到达 ' + esc(t.arriveTime || '-') + '</small></div>' +
         '<div class="price">' + esc(t.price) + ' 绿宝石<small>余票 ' + esc(t.remaining) + ' 张</small></div>' +
@@ -326,6 +369,37 @@
     if (!train) return null;
     var type = $('buySeat').value;
     return seatOptionsOf(train).find(function (s) { return s.type === type; }) || null;
+  }
+
+  function stopsOf(train) {
+    var s = Array.isArray(train.stops) && train.stops.length ? train.stops : [train.fromStationName, train.toStationName];
+    return s.filter(Boolean);
+  }
+
+  function refreshToOptions() {
+    var train = state.pendingTrain;
+    if (!train) return;
+    var stops = stopsOf(train);
+    var fromIdx = Math.max(0, stops.indexOf($('buyFrom').value));
+    var later = stops.slice(fromIdx + 1);
+    var prev = $('buyTo').value;
+    $('buyTo').innerHTML = later.map(function (s) {
+      return '<option value="' + esc(s) + '">' + esc(s) + '</option>';
+    }).join('') || '<option value="">无下一站</option>';
+    if (later.indexOf(prev) >= 0) $('buyTo').value = prev;
+  }
+
+  function refreshQuote() {
+    var train = state.pendingTrain;
+    if (!train) return;
+    var from = $('buyFrom').value, to = $('buyTo').value;
+    if (!from || !to || from === to) return;
+    var seat = selectedSeat();
+    api('/railway/tvm/quote?trainId=' + encodeURIComponent(train.trainId) +
+      '&from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) +
+      '&seatType=' + encodeURIComponent(seat ? seat.type : '二等座'))
+      .then(function (d) { state.baseFare = Number(d.fare) || state.baseFare; updateBuySummary(); })
+      .catch(function () { /* 询价失败保留上一次基准价 */ });
   }
 
   function addPaxRow(name, idNo, type, seatIndex) {
@@ -442,7 +516,7 @@
     if (!train) return;
     var pax = collectPassengers();
     var seat = selectedSeat();
-    var forwardBase = Number(seat ? seat.price : train.price) || 0;
+    var forwardBase = Number(state.baseFare) || Number(seat ? seat.price : train.price) || 0;
     var total = pax.reduce(function (sum, p) { return sum + paxPrice(forwardBase, p.type); }, 0);
     var returnBase = $('buyTrip').value === 'round' ? returnSeatPrice() : 0;
     var returnTotal = returnBase
@@ -454,7 +528,7 @@
         '　' + esc(paxPrice(forwardBase, p.type)) + ' 绿宝石</div>';
     }).join('');
     $('buySummary').innerHTML =
-      '<div>去程：<b>' + esc(train.trainNo) + '</b>　' + esc(train.fromStationName) + ' → ' + esc(train.toStationName) +
+      '<div>去程：<b>' + esc(train.trainNo) + '</b>　' + esc($('buyFrom').value) + ' → ' + esc($('buyTo').value) +
       '　' + esc($('buySeat').value) + '　' + esc(train.departTime) + '</div>' +
       paxLines +
       ($('buyTrip').value === 'round'
@@ -506,6 +580,15 @@
       seats.find(function (s) { return Number(s.remaining) > 0; }) || seats[0];
     $('buySeat').value = preferred ? preferred.type : '';
     $('buyTrip').value = 'single';
+    var stops = stopsOf(train);
+    state.baseFare = 0;
+    $('buyFrom').innerHTML = stops.map(function (s) {
+      return '<option value="' + esc(s) + '">' + esc(s) + '</option>';
+    }).join('');
+    if (stops.indexOf(train.fromStationName) >= 0) $('buyFrom').value = train.fromStationName;
+    $('buyFrom').disabled = embedded;
+    refreshToOptions();
+    if (stops.indexOf(train.toStationName) >= 0) $('buyTo').value = train.toStationName;
     $('returnField').style.display = 'none';
     refreshPaxRows();
     state.buySeats = [];
@@ -516,6 +599,7 @@
       $('buyHint').textContent = '可为多位乘客购票；儿童票、学生票按后台折扣计价。';
     }
     refreshBuySeats();
+    refreshQuote();
     updateBuySummary();
     $('buyMask').classList.add('show');
   }
@@ -558,6 +642,8 @@
     var round = $('buyTrip').value === 'round';
     var returnTrain = selectedReturnTrain();
     if (round && !returnTrain) return toast('请选择返程车次');
+    var fromName = $('buyFrom').value, toName = $('buyTo').value;
+    if (!fromName || !toName || fromName === toName) return toast('请选择有效的上车站和下车站');
     pax.forEach(function (p) {
       if (p.seatIndex === null) delete p.seatIndex;
     });
@@ -565,7 +651,7 @@
     localStorage.setItem('railway.idNo', pax[0].idNo);
     $('buyConfirm').disabled = true;
     var tripGroup = 'T' + Date.now().toString(36);
-    createOneOrder(train, train.fromStationName, train.toStationName, seat.type, pax, 'machine', tripGroup)
+    createOneOrder(train, fromName, toName, seat.type, pax, 'machine', tripGroup)
       .then(function (forward) {
         state.orders = [forward];
         state.order = forward;
@@ -831,7 +917,9 @@
     $('buyHint').textContent = '乘车人信息可来自放入售票机的身份证。';
   }
   $('buyConfirm').addEventListener('click', createOrder);
-  $('buySeat').addEventListener('change', function () { refreshBuySeats(); if ($('buyTrip').value === 'round') loadReturnTrains(); updateBuySummary(); });
+  $('buySeat').addEventListener('change', function () { refreshBuySeats(); if ($('buyTrip').value === 'round') loadReturnTrains(); refreshQuote(); updateBuySummary(); });
+  $('buyFrom').addEventListener('change', function () { refreshToOptions(); refreshQuote(); updateBuySummary(); });
+  $('buyTo').addEventListener('change', function () { refreshQuote(); updateBuySummary(); });
   $('buyTrip').addEventListener('change', function () {
     $('returnField').style.display = $('buyTrip').value === 'round' ? 'block' : 'none';
     if ($('buyTrip').value === 'round') loadReturnTrains();

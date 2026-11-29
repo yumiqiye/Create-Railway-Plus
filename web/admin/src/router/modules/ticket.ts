@@ -225,6 +225,21 @@ const routes: Array<RouteRecordRaw> = [
     ],
   },
   {
+    path: '/metro',
+    name: 'MetroRoot',
+    redirect: '/metro/index',
+    component: Layout,
+    meta: { title: '地铁票卡', icon: renderIcon(ShoppingCartOutlined), sort: 8.4, permissions: ['ticket_metro'] },
+    children: [
+      {
+        path: 'index',
+        name: 'ticket_metro',
+        meta: { title: '地铁票卡' },
+        component: () => import('@/views/ticket/metro/index.vue'),
+      },
+    ],
+  },
+  {
     path: '/alerts',
     name: 'AlertsRoot',
     redirect: '/alerts/index',

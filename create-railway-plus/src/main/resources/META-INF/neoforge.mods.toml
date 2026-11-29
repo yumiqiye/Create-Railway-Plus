@@ -1,0 +1,56 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+issueTrackerURL="https://github.com/yumiqiye/Create-Railway-Plus/issues"
+[[mods]]
+modId = "railway_plus"
+version = "${mod_version}"
+displayName = "机械动力：铁路增强"
+displayURL = "https://fairingstudio.com/"
+authors = "Qingjiang Railway"
+description = '''
+机械动力（Create）铁路增强附属：
+身份证、售票机网页购票、进站/检票/出站闸机、车票与报销凭证打印、车站与票价同步，并预留 Create / CRN / Simurail 兼容桥。
+'''
+
+[[dependencies.railway_plus]]
+modId="neoforge"
+type="required"
+versionRange="[${neo_version},)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.railway_plus]]
+modId="minecraft"
+type="required"
+versionRange="[${minecraft_version}]"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.railway_plus]]
+modId="mcef"
+type="required"
+versionRange="[2.1,)"
+ordering="AFTER"
+side="CLIENT"
+
+[[dependencies.railway_plus]]
+modId="create"
+type="required"
+versionRange="[6.0.7,)"
+ordering="AFTER"
+side="BOTH"
+
+[[dependencies.railway_plus]]
+modId="createrailwaysnavigator"
+type="optional"
+versionRange="[0.8.5,)"
+ordering="AFTER"
+side="BOTH"
+
+[[dependencies.railway_plus]]
+modId="simurail"
+type="optional"
+versionRange="[0.1.4,0.2)"
+ordering="AFTER"
+side="BOTH"

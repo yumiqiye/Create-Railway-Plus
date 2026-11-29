@@ -348,6 +348,14 @@ export interface RefundRule {
   rate: number;
 }
 
+export interface AdItem {
+  id: string;
+  title: string;
+  text: string;
+  url: string;
+  enabled: boolean;
+}
+
 export interface SettingsItem {
   siteName: string;
   subtitle: string;
@@ -392,6 +400,7 @@ export interface SettingsItem {
   gateScreenEnabled?: boolean;
   versionStage?: string;
   metroEnabled?: boolean;
+  ads?: AdItem[];
 }
 export const getSettings = () => Alova.Get<SettingsItem>('/ticket/settings');
 export const updateSettings = (data: Partial<SettingsItem>) => Alova.Put<SettingsItem>('/ticket/settings', data);
@@ -735,4 +744,30 @@ export const logTicketPrint = (orderNo: string, reprint = false) =>
 
 /* ---------------- 数据重置 ---------------- */
 export const resetDemoData = (password: string) => Alova.Post('/admin/reset', { password });
+
+/* ---------------- 地铁票卡 ---------------- */
+export interface MetroCardItem {
+  id: string;
+  cardNo: string;
+  playerName: string;
+  balance: number;
+  deposit: number;
+  createdAt: string;
+  lastUsedAt: string;
+}
+export interface MetroTicketItem {
+  id: string;
+  ticketNo: string;
+  playerName: string;
+  fromStation: string;
+  toStation: string;
+  fare: number;
+  status: string;
+  issuedAt: string;
+  usedAt: string;
+}
+export const getMetroCards = () => Alova.Get<{ cards: MetroCardItem[] }>('/ticket/railway/metro/cards');
+export const getMetroTickets = () => Alova.Get<{ tickets: MetroTicketItem[] }>('/ticket/railway/metro/tickets');
+export const rechargeMetroCard = (cardNo: string, amount: number) =>
+  Alova.Post<{ card: MetroCardItem }>('/ticket/railway/metro/cards', { cardNo, action: 'recharge', amount });
 

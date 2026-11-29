@@ -5,7 +5,7 @@ out/
 target/
 *.class
 *.jar
-!railway-addon/gradle/wrapper/gradle-wrapper.jar
+!create-railway-plus/gradle/wrapper/gradle-wrapper.jar
 !.gitkeep
 
 # Gradle / ModDev

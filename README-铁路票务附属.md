@@ -1,14 +1,14 @@
-﻿# 机械动力:铁路增强 · Create Railway Plus + 网页端
+﻿# 机械动力：铁路增强（Create: Railway Plus，CRP）· 模组与网页端补充说明
 
 适用：Minecraft **1.21.1 / NeoForge 21.1.233**  
 交付由两个**互相独立**的部分组成：
 
 | 目录 | 说明 |
 | --- | --- |
-| `railway-addon` | 独立附属模组（mod id `railway_plus`），有自己的 gradle 工程，售票机与闸机均为本模组自带方块 |
+| `create-railway-plus` | 独立附属模组（mod id `railway_plus`），有自己的 gradle 工程，售票机与闸机均为本模组自带方块 |
 | `web` | 独立网页端 + 管理后台，Node.js 进程，不打包进模组 |
 
-售票机、两类闸机、车票、身份证和报销凭证均注册在 `railway_plus` 命名空间内，不依赖 HeXie / CRH 模组。
+售票机、两类闸机、车票、身份证和报销凭证均注册在 `railway_plus` 命名空间内，不依赖旧第三方铁路模组。
 
 `create`、`createrailwaysnavigator`（CRN）、`simurail` 均为可选兼容前置：未安装时附属仍可启动；安装后后端兼容桥可预留车站、车次、列车位置与检票口状态的双向联动位。
 
@@ -19,7 +19,7 @@
 ### 1. 构建附属
 
 ```powershell
-cd "E:\新建文件夹\railway\railway-addon"
+cd create-railway-plus
 .\gradlew.bat build
 ```
 
@@ -31,14 +31,14 @@ cd "E:\新建文件夹\railway\railway-addon"
 - Gradle 插件：阿里云 `gradle-plugin`
 - 后台 npm：`web/admin/.npmrc` 已指向 `registry.npmmirror.com`
 
-产物：`build\libs\CreateRailwayPlus-1.21.1-1.0.6.jar`。
-每次执行 `build` 会自动调整版本号并写回 `gradle.properties`：稳定版补丁号 +1；`BETA.1` → `BETA.2` → `BETA.3` → `BETA.4` → `BETA.5`，到 `BETA.5` 后再构建自动回到下一稳定补丁号（如 `1.0.6-BETA.5` → `1.0.7`）。需要临时关闭时加 `-PnoVersionBump`。
+产物：`build\libs\CreateRailwayPlus-1.21.1-<版本>.jar`（当前 1.0.20）。
+每次执行 `build` 会自动调整版本号并写回 `gradle.properties`：稳定版补丁号 +1；`BETA.1` → `BETA.2` → `BETA.3` → `BETA.4` → `BETA.5`，到 `BETA.5` 后再构建自动回到下一稳定补丁号。需要临时关闭时加 `-PnoVersionBump`。
 放进 `mods` 即可运行；客户端想用内嵌网页，再放 MCEF（NeoForge 1.21.1，2.1.x）。
 
 ### 2. 启动网页端
 
 ```powershell
-cd "E:\新建文件夹\railway\web\ticket"
+cd web/ticket
 $env:PORT = "3000"
 node server.js
 ```
@@ -328,7 +328,7 @@ http://127.0.0.1:3000/tvm.html?station=南京南&name=张三&idNo=...&embed=1
 ## 九、工程结构
 
 ```
-railway-addon/
+create-railway-plus/
   build.gradle / settings.gradle / gradle.properties / gradlew
   src/main/java/qingjiang/railway/
     RailwayAddon.java          入口与 mod id
@@ -362,8 +362,8 @@ web/
 
 1. **世界内屏幕复测**：引导屏拼接、缩放、朝向、多车次翻页，以及电视网页纹理仍需在安装 MCEF 的真实 NeoForge 客户端中复测。
 2. **设备配置复测**：后台购票机 / 闸机台账已可由模组拉取绑定；真实后台停用 / 维修状态、坐标匹配和心跳在线状态仍需进游戏复测。
-3. **地铁模式闭环**：储值卡已可在地铁站售票机面板充值；储值卡扣费乘车、地铁票卡闸机检票、后台地铁票卡管理页面待补。
-4. **车载与调度**：车辆走字屏动态文字、调度状态联动和身份权限待接。
+3. **地铁模式闭环**：储值卡充值、储值卡扣费乘车、地铁票卡闸机检票与后台地铁票卡管理页面均已接入；真机进出站扣费、单程票标记与后台台账仍需复测。
+4. **车载与调度**：车辆走字屏已跟随列车绑定并显示线路、终到站、下一站与实时 ETA；调度分配结果上屏指示，调度室对话支持角色化区分与持久化；世界内联动表现仍需进游戏复测。
 5. MCEF 首次运行需联网下载 Chromium 内核；下载失败时模组回退原生提示面板，公开网页仍可在外部浏览器访问。
 6. 车票使用本模组自带物品，tooltip 显示附属写入的票号、车次、起终站与乘车人信息。
 7. 验票只认身份证 / 车票物品，不做人脸；旧版独立检票端 3001 已不在当前主流程内。

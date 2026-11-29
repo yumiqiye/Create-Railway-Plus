@@ -237,6 +237,7 @@ function permissionsForRole(role) {
     ticket_checkin: '检票管理',
     ticket_tvms: '购票机台账',
     ticket_blacklist: '乘车人黑名单',
+    ticket_metro: '地铁票卡',
     ticket_alerts: '告警中心',
     ticket_reports: '运营报表',
     ticket_settings: '系统设置',
@@ -725,10 +726,14 @@ function buildScreenData(db, stationId, date) {
   for (const train of trains.slice(0, 14)) {
     let passengers = 0;
     let checked = 0;
+    let orderPlatform = '';
+    let orderGate = '';
     for (const order of db.orders || []) {
       if (order.date !== date || order.trainId !== train.id || order.status !== 'paid') continue;
       passengers += orderPassengerCount(order);
       checked += (order.passengers || []).filter((p) => p.checkedIn).length;
+      if (!orderPlatform && order.platform) orderPlatform = String(order.platform);
+      if (!orderGate && order.gateInfo) orderGate = String(order.gateInfo);
     }
     totalPassengers += passengers;
     totalChecked += checked;
@@ -756,9 +761,9 @@ function buildScreenData(db, stationId, date) {
       departTime: runtime.departTime || '',
       baseDepartTime: runtime.baseDepartTime,
       arriveTime: computeArriveTime(db, train),
-      platform: runtime.platform,
+      platform: runtime.platform || orderPlatform,
       gates: runtime.gates,
-      gate: runtime.gate,
+      gate: runtime.gate || orderGate,
       basePlatform: runtime.basePlatform,
       baseGate: runtime.baseGate,
       tempGate: runtime.tempGate,
@@ -836,13 +841,13 @@ function calcRefundFee(db, order, train) {
 function passengerPrice(seat, type, settings) {
   if (type === '儿童') {
     const discount = settings && Number.isFinite(Number(settings.childDiscount)) ? Number(settings.childDiscount) : 0.5;
-    return Math.round(Number((seat.price * discount).toFixed(2)));
+    return Math.max(1, Math.round(Number((seat.price * discount).toFixed(2))));
   }
   if (type === '学生') {
     const discount = settings && Number.isFinite(Number(settings.studentDiscount)) ? Number(settings.studentDiscount) : 0.75;
-    return Math.round(Number((seat.price * discount).toFixed(2)));
+    return Math.max(1, Math.round(Number((seat.price * discount).toFixed(2))));
   }
-  return Number(seat.price);
+  return Math.max(1, Number(seat.price));
 }
 
 
@@ -1142,7 +1147,7 @@ function defaultDwellMin(db) {
   return Math.min(120, Math.round(d));
 }
 
-/** 计算越站区段补差票价：全程票价 × 越站区段里程 / 全程里程 */
+/** 计算越站区段补差票价：区段票价 ×（1 + 补票费率），费率由系统设置 supplementFeeRate 控制。 */
 function quoteSegmentFare(db, train, seatType, fromStationId, toStationId) {
   const stops = trainStops(db, train);
   const fromIdx = stops.findIndex((s) => s.stationId === fromStationId);
@@ -1154,7 +1159,9 @@ function quoteSegmentFare(db, train, seatType, fromStationId, toStationId) {
   const totalKm = stops[stops.length - 1].km - stops[0].km;
   const segmentKm = stops[toIdx].km - stops[fromIdx].km;
   if (!(totalKm > 0) || !(segmentKm > 0)) return { error: '该车次暂未配置可计算的里程' };
-  const fare = Number((seat.price * segmentKm / totalKm).toFixed(2));
+  const feeRate = Math.max(0, Number((db.settings || {}).supplementFeeRate));
+  const raw = seat.price * segmentKm / totalKm * (1 + feeRate);
+  const fare = Math.max(fareFloor(db), Number(raw.toFixed(2)));
   return {
     fare,
     segmentKm,
@@ -1194,6 +1201,9 @@ function railwayBrand(db) {
     metroEnabled: s.metroEnabled === true,
     currency: s.railwayCurrency || 'emerald',
     bureau: s.railwayBureau || '清江铁路',
+    ads: (Array.isArray(s.ads) ? s.ads : [])
+      .filter((a) => a && a.enabled !== false)
+      .map((a) => ({ title: a.title || '', text: a.text || '', url: a.url || '' })),
   };
 }
 
@@ -1458,14 +1468,20 @@ function railwayDistance(stationA, stationB) {
   return Math.round(Math.sqrt((ax - bx) ** 2 + (ay - by) ** 2 + (az - bz) ** 2));
 }
 
+/** 票价下限：二等座基准价任何情况下都不得为 0，最低至少 1。 */
+function fareFloor(db) {
+  const min = Number((db.settings || {}).minFare);
+  return Math.max(1, Number.isFinite(min) ? min : 1);
+}
+
 function computeRailwayFare(db, distance) {
   const s = db.settings || {};
   const perBlock = Number(s.farePerBlock || 0.02);
-  const min = Number(s.minFare || 1);
+  const floor = fareFloor(db);
   const max = Number(s.maxFare || 64);
-  if (!(distance > 0)) return min;
+  if (!(distance > 0)) return floor;
   const raw = Math.round(distance * perBlock);
-  return Math.max(min, Math.min(max, raw));
+  return Math.max(floor, Math.min(max, raw));
 }
 
 /**
@@ -1483,7 +1499,7 @@ function railwaySegmentFare(db, fromStationId, toStationId) {
     const cached = Number(fare.autoPrice || 0);
     if (cached > 0) return cached;
   }
-  return Math.max(0, Number((db.settings || {}).minFare || 1));
+  return fareFloor(db);
 }
 
 /** 直达两站票价（不经过中间站时使用）。 */
@@ -1518,7 +1534,8 @@ function railwayRouteFare(db, train, fromStationId, toStationId, seatType) {
   } else {
     quote = railwayRouteQuoteByStops(db, stops, fromIndex, toIndex);
   }
-  let base = quote.base;
+  const floor = fareFloor(db);
+  let base = Math.max(floor, quote.base);
   if (quote.missingCoordinate) {
     const seatList = Array.isArray(train.seats) ? train.seats : [];
     const manualBase =
@@ -1531,7 +1548,8 @@ function railwayRouteFare(db, train, fromStationId, toStationId, seatType) {
       base = manualPrice * Math.min(1, segmentCount / totalSegments);
     }
   }
-  return Math.max(0, Math.round(Math.round(base) * railwaySeatMultiplier(seatType)));
+  const priced = Math.round(Math.round(base) * railwaySeatMultiplier(seatType));
+  return Math.max(floor, priced);
 }
 
 function railwayRouteQuoteByStops(db, stops, fromIndex, toIndex) {
@@ -1706,6 +1724,7 @@ function railwayOrderJson(db, order) {
       seatNo: p.seatNo || '',
       seatIndex: Number.isInteger(p.seatIndex) ? p.seatIndex : undefined,
       coach: p.coach || '',
+      checkedIn: Boolean(p.checkedIn),
     })),
     tripGroup: order.tripGroup || '',
     coupon: order.coupon || 'ticket',
@@ -1872,7 +1891,11 @@ function trainView(db, train, date) {
   const toCity = findCity(db, to.cityId) || {};
   const arriveTime = computeArriveTime(db, train);
   const mins = durationMinutes(train.departTime, arriveTime);
-  const seats = seatAvailability(db, train, date);
+  const rawSeats = seatAvailability(db, train, date);
+  const seats = rawSeats.map((s) => ({
+    ...s,
+    price: railwayRouteFare(db, train, train.fromStationId, train.toStationId, s.type),
+  }));
   const runtime = trainRuntime(train, date);
   return {
     id: train.id,
@@ -2304,6 +2327,25 @@ async function route(req, res, pathname, query) {
           saveDB();
           return ok(res, { card }, '充值成功');
         }
+        if (method === 'POST' && body.action === 'deduct') {
+          const card = (db.metroCards || []).find((c) => c.cardNo === String(body.cardNo || ''));
+          if (!card) return fail(res, 404, '储值卡不存在');
+          let fare;
+          const explicitFare = Number(body.fare);
+          if (Number.isFinite(explicitFare) && explicitFare > 0) {
+            fare = explicitFare;
+          } else {
+            const from = railwayStationByName(db, String(body.from || ''));
+            const to = railwayStationByName(db, String(body.to || ''));
+            if (!from || !to) return fail(res, 400, '起终站无效，无法计价');
+            fare = metroFare(db, from, to);
+          }
+          if (Number(card.balance) + 1e-9 < fare) return fail(res, 400, '余额不足，请先充值');
+          card.balance = Number((Number(card.balance) - fare).toFixed(2));
+          card.lastUsedAt = new Date().toISOString();
+          saveDB();
+          return ok(res, { card, fare }, '扣费成功');
+        }
         return fail(res, 405, '不支持的储值卡操作');
       }
 
@@ -2470,6 +2512,21 @@ async function route(req, res, pathname, query) {
           : null,
         trains,
       });
+    }
+
+    /* 售票机区间询价：按经停区间分段计价 */
+    if (second === 'tvm' && third === 'quote' && method === 'GET') {
+      const train =
+        (db.trains || []).find((t) => t.id === String(query.trainId || '')) ||
+        (db.trains || []).find((t) => t.trainNo === String(query.trainNo || '').trim().toUpperCase());
+      if (!train) return fail(res, 404, '车次不存在');
+      const from = railwayStationByName(db, String(query.from || ''));
+      const to = railwayStationByName(db, String(query.to || ''));
+      if (!from || !to) return fail(res, 400, '所选车站不在该车次线路中');
+      if (from.id === to.id) return fail(res, 400, '上车站与下车站不能相同');
+      const seatType = String(query.seatType || '二等座').trim();
+      const fare = railwayRouteFare(db, train, from.id, to.id, seatType);
+      return ok(res, { fare, from: from.name, to: to.name, seatType });
     }
 
     /* 售票机选座：返回该车次/日期/席别当前可选座位 */
@@ -3242,7 +3299,7 @@ async function route(req, res, pathname, query) {
           if (body.announcementEnabled !== undefined) s.announcementEnabled = Boolean(body.announcementEnabled);
           if (body.railwayBureau !== undefined) s.railwayBureau = String(body.railwayBureau).trim().slice(0, 40);
           if (body.farePerBlock !== undefined) s.farePerBlock = Math.max(0.001, Number(body.farePerBlock) || 0.02);
-          if (body.minFare !== undefined) s.minFare = Math.max(0, Number(body.minFare) || 0);
+          if (body.minFare !== undefined) s.minFare = Math.max(1, Number(body.minFare) || 1);
           if (body.maxFare !== undefined) s.maxFare = Math.max(1, Number(body.maxFare) || 64);
           if (body.checkinMinutes !== undefined) s.checkinMinutes = Math.max(1, Math.min(180, Number(body.checkinMinutes) || 30));
           if (body.railwayAdminToken !== undefined) s.railwayAdminToken = String(body.railwayAdminToken).trim().slice(0, 80);
@@ -4047,6 +4104,16 @@ async function route(req, res, pathname, query) {
         next.quickBoardingMinutes = v;
       }
       if (body.gateScreenEnabled !== undefined) next.gateScreenEnabled = Boolean(body.gateScreenEnabled);
+      if (body.ads !== undefined) {
+        if (!Array.isArray(body.ads)) return fail(res, 400, '广告栏需为数组');
+        next.ads = body.ads.slice(0, 20).map((a, i) => ({
+          id: String(a.id || `ad_${i}`).slice(0, 40),
+          title: String(a.title || '').trim().slice(0, 40),
+          text: String(a.text || '').trim().slice(0, 200),
+          url: String(a.url || '').trim().slice(0, 200),
+          enabled: a.enabled !== false,
+        }));
+      }
       if (body.metroEnabled !== undefined) next.metroEnabled = Boolean(body.metroEnabled);
       if (body.metroBaseFare !== undefined) {
         const v = Number(body.metroBaseFare);
@@ -5057,6 +5124,7 @@ async function route(req, res, pathname, query) {
         liveDetection: s.liveDetection !== false,
         showScanPreview: !!s.showScanPreview,
         ticketQrRefreshSeconds: Number(s.ticketQrRefreshSeconds || 30),
+        ads: Array.isArray(s.ads) ? s.ads : [],
       });
     }
 
@@ -5842,8 +5910,12 @@ function importSeats(value) {
   const list = [];
   for (const part of parts) {
     const segs = part.split(/[:：]/).map((s) => s.trim());
-    if (segs.length < 3) return { error: `席别配置格式不正确：${part}，示例：二等座:139.5:320` };
-    list.push({ type: segs[0], price: Number(segs[1]), total: Number(segs[2]) });
+    if (segs.length < 2) return { error: `席别配置格式不正确：${part}，示例：二等座:320（票价自动计算）` };
+    if (segs.length >= 3) {
+      list.push({ type: segs[0], price: Number(segs[1]), total: Number(segs[2]) });
+    } else {
+      list.push({ type: segs[0], price: 0, total: Number(segs[1]) });
+    }
   }
   return normalizeSeats(list);
 }
@@ -6091,14 +6163,14 @@ function normalizeSeats(input) {  if (!Array.isArray(input) || input.length === 
   const list = [];
   for (const item of input) {
     const type = String(item.type || '').trim();
-    const price = Number(item.price);
+    const rawPrice = Number(item.price);
+    const price = Number.isFinite(rawPrice) && rawPrice > 0 ? Number(rawPrice.toFixed(2)) : 0;
     const total = Number(item.total);
     if (!allowed.includes(type)) return { error: `不支持的席别：${type || '空'}` };
     if (types.has(type)) return { error: `席别重复：${type}` };
-    if (!Number.isFinite(price) || price <= 0) return { error: `${type} 票价必须大于 0` };
     if (!Number.isInteger(total) || total <= 0) return { error: `${type} 座位数必须为正整数` };
     types.add(type);
-    list.push({ type, price: Number(price.toFixed(2)), total });
+    list.push({ type, price, total });
   }
   return { list };
 }

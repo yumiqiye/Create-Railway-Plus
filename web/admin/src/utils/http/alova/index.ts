@@ -121,7 +121,7 @@ export const Alova = createAlova({
           maskClosable: false,
           onOk: async () => {
             storage.clear();
-            window.location.href = LoginPath;
+            window.location.hash = LoginPath;
           },
         });
       } else {

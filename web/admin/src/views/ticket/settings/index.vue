@@ -89,7 +89,7 @@
           <span class="hint">票价 = 车站中心点距离（格）× 系数，取整后受最低/最高限制</span>
         </n-form-item>
         <n-form-item label="最低票价">
-          <n-input-number v-model:value="form.minFare" :min="0" :max="64" :precision="0" style="width: 150px">
+          <n-input-number v-model:value="form.minFare" :min="1" :max="64" :precision="0" style="width: 150px">
             <template #suffix>绿宝石</template>
           </n-input-number>
         </n-form-item>
@@ -130,6 +130,20 @@
       <n-alert type="info" :bordered="false" style="max-width: 760px">
         售票机公告栏读取上面的“首页公告”；系统名称与 LOGO 同步显示在售票机页头和网页端。
       </n-alert>
+    </n-card>
+
+    <n-card :bordered="false" class="mt-4" title="广告栏（售票机 / 引导屏轮播）">
+      <div class="ad-list">
+        <div v-for="(ad, i) in form.ads" :key="ad.id" class="ad-row">
+          <n-input v-model:value="ad.title" maxlength="40" placeholder="广告标题" style="width: 200px" />
+          <n-input v-model:value="ad.text" maxlength="200" placeholder="广告内容" style="flex: 1" />
+          <n-input v-model:value="ad.url" maxlength="200" placeholder="链接（可空）" style="width: 220px" />
+          <n-switch v-model:value="ad.enabled" />
+          <n-button size="small" @click="removeAd(i)">删除</n-button>
+        </div>
+      </div>
+      <n-button dashed class="mt-2" @click="addAd">+ 新增广告</n-button>
+      <span class="hint" style="margin-left: 12px">停用的广告不会下发到售票机与引导屏。</span>
     </n-card>
 
     <n-card :bordered="false" class="mt-4" title="闸机欢迎显示">
@@ -361,6 +375,7 @@
     updateAccountPassword,
     updateSettings,
     type AccountItem,
+    type AdItem,
     type SettingsItem,
   } from '@/api/ticket';
 
@@ -414,6 +429,7 @@
     metroSpeedKmh: 30,
     defaultDwellMin: 2,
     railwayAdminToken: 'qingjiang-railway-mod',
+    ads: [],
   });
 
   const resetModal = ref(false);
@@ -459,6 +475,15 @@
 
   function removeRule(index: number) {
     ruleRows.value.splice(index, 1);
+  }
+
+  function addAd() {
+    if (!Array.isArray(form.ads)) form.ads = [];
+    form.ads.push({ id: `ad_${Date.now().toString(36)}`, title: '', text: '', url: '', enabled: true } as AdItem);
+  }
+
+  function removeAd(index: number) {
+    (form.ads || []).splice(index, 1);
   }
 
   async function save() {
@@ -730,5 +755,18 @@
     font-size: 12px;
     color: #8a93a3;
     padding-left: 2px;
+  }
+
+  .ad-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-width: 900px;
+  }
+
+  .ad-row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
   }
 </style>
