@@ -76,6 +76,8 @@ public final class TicketNbt {
         info.putString("seatType", RailwayWeb.str(order, "seat", RailwayWeb.str(order, "seatType", "")));
         info.putString("seatNo", RailwayWeb.str(order, "seatNo", ""));
         info.putString("passengerType", RailwayWeb.str(order, "passengerType", "成人"));
+        info.putString("platform", resolveRoute(order, "platform"));
+        info.putString("gate", resolveRoute(order, "gate"));
         tag.put(TICKET_INFO, info);
 
         CompoundTag station = new CompoundTag();
@@ -195,6 +197,24 @@ public final class TicketNbt {
 
     public static String toStation(ItemStack stack) {
         return copy(stack).getCompound(STATION_INFO).getString("to");
+    }
+
+    public static String platform(ItemStack stack) {
+        return copy(stack).getCompound(TICKET_INFO).getString("platform");
+    }
+
+    public static String gate(ItemStack stack) {
+        return copy(stack).getCompound(TICKET_INFO).getString("gate");
+    }
+
+    /** 优先取订单顶层字段，缺失时回退到 route 子对象。 */
+    private static String resolveRoute(JsonObject order, String key) {
+        String v = RailwayWeb.str(order, key, "");
+        if (!v.isBlank()) return v;
+        if (order.has("route") && order.get("route").isJsonObject()) {
+            return RailwayWeb.str(order.getAsJsonObject("route"), key, "");
+        }
+        return "";
     }
 
     public static String trainName(ItemStack stack) {

@@ -98,6 +98,23 @@
             <template #suffix>绿宝石</template>
           </n-input-number>
         </n-form-item>
+        <n-form-item label="高速/普速速度">
+          <n-input-number v-model:value="form.highspeedSpeedKmh" :min="1" :max="300" :precision="0" style="width: 160px">
+            <template #suffix>km/h</template>
+          </n-input-number>
+          <span class="hint">留空时刻按里程推算历时的平均速度</span>
+        </n-form-item>
+        <n-form-item label="地铁速度">
+          <n-input-number v-model:value="form.metroSpeedKmh" :min="1" :max="300" :precision="0" style="width: 160px">
+            <template #suffix>km/h</template>
+          </n-input-number>
+        </n-form-item>
+        <n-form-item label="默认停车分钟">
+          <n-input-number v-model:value="form.defaultDwellMin" :min="0" :max="120" :precision="0" style="width: 160px">
+            <template #suffix>分钟</template>
+          </n-input-number>
+          <span class="hint">中间站未单独填写停车时间时使用；0 表示不额外停留</span>
+        </n-form-item>
         <n-form-item label="开检提前分钟">
           <n-input-number v-model:value="form.checkinMinutes" :min="1" :max="180" :precision="0" style="width: 150px">
             <template #suffix>分钟</template>
@@ -393,6 +410,9 @@
     farePerBlock: 0.02,
     minFare: 1,
     maxFare: 64,
+    highspeedSpeedKmh: 120,
+    metroSpeedKmh: 30,
+    defaultDwellMin: 2,
     railwayAdminToken: 'qingjiang-railway-mod',
   });
 

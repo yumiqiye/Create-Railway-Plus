@@ -29,6 +29,9 @@ public final class DispatchService {
     public static DispatchConfig CONFIG;
     public static DispatchService SERVICE;
 
+    /** ETA 重算周期：200 tick = 10 秒。 */
+    private static final int ETA_REFRESH_TICKS = 200;
+
     private final DispatchConfig cfg;
     private final DispatchWebServer web;
     private final DispatchScheduler scheduler = new DispatchScheduler();
@@ -76,6 +79,10 @@ public final class DispatchService {
         int tick = s.getTickCount();
         DispatchSnapshot.noteTick(tick);
         try {
+            // 每 10 秒按剩余轨道里程 ÷ 实际速度重算一次 ETA
+            if (tick % ETA_REFRESH_TICKS == 0) {
+                DispatchSnapshot.refreshEtaCache();
+            }
             if (tick % cfg.buildIntervalTicks == 0) {
                 for (String dim : DispatchBridge.dimensions()) {
                     DispatchBridge.rebuildTracks(dim, cfg);

@@ -48,6 +48,7 @@ export interface TrainItem {
   departTime: string;
   baseDepartTime?: string;
   arriveTime: string;
+  baseArriveTime?: string;
   duration: number;
   durationText: string;
   platform: string;
@@ -79,7 +80,7 @@ export interface TrainItem {
   >;
   landmarkColor: string;
   seats: SeatItem[];
-  stops?: { stationId: string; name: string; km: number }[];
+  stops?: { stationId: string; name: string; km: number; dwellMin?: number }[];
   totalRemaining: number;
   lowestPrice: number;
 }
@@ -186,6 +187,7 @@ export interface TimetableStopInput {
   departTime?: string;
   arriveTime?: string;
   km?: number;
+  dwellMin?: number;
 }
 export interface TimetableTrainInput {
   trainNo: string;
@@ -381,6 +383,9 @@ export interface SettingsItem {
   farePerBlock?: number;
   minFare?: number;
   maxFare?: number;
+  highspeedSpeedKmh?: number;
+  metroSpeedKmh?: number;
+  defaultDwellMin?: number;
   railwayAdminToken?: string;
   supplementFeeRate?: number;
   quickBoardingMinutes?: number;

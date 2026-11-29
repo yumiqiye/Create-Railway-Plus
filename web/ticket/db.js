@@ -25,6 +25,10 @@ const DEFAULT_SETTINGS = {
   minFare: 1,
   maxFare: 64,
   autoFare: true,
+  // 时刻推算：平均速度 km/h（不封顶）；中间站默认停车分钟
+  highspeedSpeedKmh: 120,
+  metroSpeedKmh: 30,
+  defaultDwellMin: 2,
   announcement: '欢迎使用清江铁路12306购票系统，购票请使用本人有效身份证件。',
   maxPassengersPerOrder: 5,
   presaleDays: 30,

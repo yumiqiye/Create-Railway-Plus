@@ -42,6 +42,7 @@ public final class OrderNotifier {
                     continue;
                 }
                 ANNOUNCED.add(no);
+                PlatformAssign.ensureAssigned(order);
                 String gate = RailwayWeb.str(order, "gateInfo", "");
                 String seat = (RailwayWeb.str(order, "seat", "") + RailwayWeb.str(order, "seatNo", "")).trim();
                 String text = name + "购票成功 "

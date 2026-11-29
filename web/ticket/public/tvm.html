@@ -598,6 +598,14 @@
     }).join('，');
   }
 
+  function platText(order) {
+    var route = order.route || {};
+    return {
+      platform: order.platform || route.platform || '',
+      gate: order.gate || route.gate || ''
+    };
+  }
+
   function showOrder() {
     if (!state.orders.length) return;
     $('orderMask').classList.add('show');
@@ -605,10 +613,12 @@
     $('orderTitle').textContent = first.status === 'paid' ? '订单已支付' : '订单待支付';
     $('orderSummary').innerHTML = state.orders.map(function (order, index) {
       var paid = order.status === 'paid';
+      var pt = platText(order);
       return '<div class="order-item" data-order="' + index + '">' +
         '<div>订单号：<b>' + esc(order.orderNo) + '</b>　状态：' + (paid ? '已支付' : '待支付') + '</div>' +
         '<div>车次：' + esc(order.trainNo) + '　' + esc(order.fromStationName) + ' → ' + esc(order.toStationName) + '</div>' +
         '<div>日期：' + esc(order.date) + ' ' + esc(order.departTime) + '　席别：' + esc(order.seat || order.seatType || '') + '</div>' +
+        (pt.platform ? '<div>站台：' + esc(pt.platform) + (pt.gate ? '　检票口：' + esc(pt.gate) : '') + '</div>' : '') +
         '<div>乘客：' + passengerText(order) + '</div>' +
         '<div>票价：<b style="color:#1c8a4b">' + esc(order.totalPrice || order.price) + ' 绿宝石</b>' +
         (order.returnError ? '　<span style="color:#b23">返程下单失败：' + esc(order.returnError) + '</span>' : '') + '</div>' +
@@ -779,7 +789,10 @@
     var order = state.reprintOrder;
     if (!order || order.status !== 'paid') return toast('请先查询一笔已支付订单');
     $('reprintMask').classList.remove('show');
-    if (embedded) return sendEmbeddedAction(kind === 'voucher' ? 'voucher' : kind, order.orderNo);
+    if (embedded) {
+      var act = kind === 'ticket' ? 'reprint' : kind;
+      return sendEmbeddedAction(act, order.orderNo);
+    }
     fillPrint(order, kind);
   }
 

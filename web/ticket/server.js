@@ -755,7 +755,7 @@ function buildScreenData(db, stationId, date) {
       toStationName: (db.stations || []).find((s) => s.id === train.toStationId)?.name || '',
       departTime: runtime.departTime || '',
       baseDepartTime: runtime.baseDepartTime,
-      arriveTime: train.arriveTime || '',
+      arriveTime: computeArriveTime(db, train),
       platform: runtime.platform,
       gates: runtime.gates,
       gate: runtime.gate,
@@ -941,6 +941,40 @@ function durationText(mins) {
   return m === 0 ? `${h}小时` : `${h}小时${m}分`;
 }
 
+function trainSpeedKmh(db, train) {
+  const s = db.settings || {};
+  const metro = /地铁|metro/i.test((train && train.type) || '');
+  const def = metro ? 30 : 120;
+  // 不封顶：按设置的平均速度原样计算，仅兜底避免除零
+  return Math.max(1, Number(metro ? s.metroSpeedKmh : s.highspeedSpeedKmh) || def);
+}
+
+function addMinutesToTime(hhmm, mins) {
+  if (!isValidTime(hhmm) || !Number.isFinite(mins)) return hhmm;
+  const total = (((toMinutes(hhmm) + Math.round(mins)) % 1440) + 1440) % 1440;
+  return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
+}
+
+/** 到达时刻：手填优先；留空时按经停里程 ÷ 车型平均速度推算，里程缺失回退默认历时 15 分钟。 */
+function computeArriveTime(db, train) {
+  if (!train) return '';
+  if (isValidTime(train.arriveTime)) return train.arriveTime;
+  if (!isValidTime(train.departTime)) return train.arriveTime || '';
+  const stops = trainStops(db, train);
+  let mins = 0;
+  if (stops.length >= 2) {
+    const km = Math.max(0, Number(stops[stops.length - 1].km) - Number(stops[0].km));
+    if (km > 0) mins = Math.round((km / trainSpeedKmh(db, train)) * 60);
+    // 累加各中间站停车时间：单独填写优先，否则用全局默认停车分钟
+    for (let i = 1; i < stops.length - 1; i += 1) {
+      const dwell = stopDwellMin(stops[i]);
+      mins += dwell > 0 ? dwell : defaultDwellMin(db);
+    }
+  }
+  if (mins <= 0) mins = 15;
+  return addMinutesToTime(train.departTime, mins);
+}
+
 function newId(prefix) {
   return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -1078,10 +1112,10 @@ function trainStops(db, train) {
       .map((item) => {
         if (Array.isArray(item)) {
           const station = byName(String(item[0]));
-          return station ? { stationId: station.id, name: station.name, km: Number(item[1]) || 0 } : null;
+          return station ? { stationId: station.id, name: station.name, km: Number(item[1]) || 0, dwellMin: 0 } : null;
         }
         const station = findStation(db, item.stationId);
-        return station ? { stationId: station.id, name: station.name, km: Number(item.km) || 0 } : null;
+        return station ? { stationId: station.id, name: station.name, km: Number(item.km) || 0, dwellMin: stopDwellMin(item) } : null;
       })
       .filter(Boolean);
   }
@@ -1089,9 +1123,23 @@ function trainStops(db, train) {
   const from = findStation(db, train.fromStationId);
   const to = findStation(db, train.toStationId);
   return [
-    from ? { stationId: from.id, name: from.name, km: 0 } : null,
-    to ? { stationId: to.id, name: to.name, km: 1 } : null,
+    from ? { stationId: from.id, name: from.name, km: 0, dwellMin: 0 } : null,
+    to ? { stationId: to.id, name: to.name, km: 1, dwellMin: 0 } : null,
   ].filter(Boolean);
+}
+
+/** 中间站停车分钟：非法值回退 0，上限 120 分钟。 */
+function stopDwellMin(stop) {
+  const d = Number(stop && stop.dwellMin);
+  if (!Number.isFinite(d) || d <= 0) return 0;
+  return Math.min(120, Math.round(d));
+}
+
+/** 未单独填写停车时间时使用的默认中间站停车分钟。 */
+function defaultDwellMin(db) {
+  const d = Number((db.settings || {}).defaultDwellMin);
+  if (!Number.isFinite(d) || d <= 0) return 2;
+  return Math.min(120, Math.round(d));
 }
 
 /** 计算越站区段补差票价：全程票价 × 越站区段里程 / 全程里程 */
@@ -1710,6 +1758,7 @@ function normalizeTrainStops(db, input) {
       stationId: station.id,
       name: station.name,
       km: Number.isFinite(km) ? km : index,
+      dwellMin: stopDwellMin(item),
       departTime: String(item && item.departTime || ''),
       arriveTime: String(item && item.arriveTime || ''),
     });
@@ -1735,6 +1784,7 @@ function upsertTimetableTrain(db, body) {
       stationId: station.id,
       name: station.name,
       km: Number.isFinite(km) ? km : index,
+      dwellMin: stopDwellMin(row),
       departTime: String(row.departTime || '').trim(),
       arriveTime: String(row.arriveTime || '').trim(),
     });
@@ -1755,7 +1805,7 @@ function upsertTimetableTrain(db, body) {
   const departTime = String(body.departTime || stops[0].departTime || '').trim();
   const arriveTime = String(body.arriveTime || stops[stops.length - 1].arriveTime || '').trim();
   if (!isValidTime(departTime)) return { error: `出发时刻格式应为 HH:MM：${departTime || '空'}` };
-  if (!isValidTime(arriveTime)) return { error: `到达时刻格式应为 HH:MM：${arriveTime || '空'}` };
+  if (arriveTime && !isValidTime(arriveTime)) return { error: `到达时刻格式应为 HH:MM：${arriveTime || '空'}` };
 
   let train = (db.trains || []).find((t) => t.trainNo === trainNo);
   if (!train) {
@@ -1820,7 +1870,8 @@ function trainView(db, train, date) {
   const to = findStation(db, train.toStationId) || {};
   const fromCity = findCity(db, from.cityId) || {};
   const toCity = findCity(db, to.cityId) || {};
-  const mins = durationMinutes(train.departTime, train.arriveTime);
+  const arriveTime = computeArriveTime(db, train);
+  const mins = durationMinutes(train.departTime, arriveTime);
   const seats = seatAvailability(db, train, date);
   const runtime = trainRuntime(train, date);
   return {
@@ -1838,7 +1889,8 @@ function trainView(db, train, date) {
     toCityName: toCity.name || '-',
     departTime: runtime.departTime,
     baseDepartTime: runtime.baseDepartTime,
-    arriveTime: train.arriveTime,
+    arriveTime,
+    baseArriveTime: train.arriveTime || '',
     duration: mins,
     durationText: durationText(mins),
     platform: runtime.platform,
@@ -2302,6 +2354,29 @@ async function route(req, res, pathname, query) {
       );
     }
 
+    /* 车次时刻表（模组调度桥接用，内部密钥鉴权） */
+    if (second === 'trains' && method === 'GET' && !third) {
+      if (!railwayInternalOk(db, req)) return fail(res, 401, '缺少内部访问密钥');
+      const list = (db.trains || []).map((t) => {
+        const from = findStation(db, t.fromStationId) || {};
+        const to = findStation(db, t.toStationId) || {};
+        const stops = trainStops(db, t).map((s) => ({
+          stationName: s.name || '',
+          dwellMin: stopDwellMin(s),
+        }));
+        return {
+          trainNo: t.trainNo,
+          fromStationName: from.name || '',
+          toStationName: to.name || '',
+          departTime: t.departTime || '',
+          arriveTime: t.arriveTime || '',
+          platform: t.platform || '',
+          stops,
+        };
+      });
+      return ok(res, list);
+    }
+
     /* 票价试算：坐标优先的分段累加 + 席别倍率，供售票机/前端核对价格 */
     if (second === 'quote' && method === 'GET') {
       const train =
@@ -2364,7 +2439,7 @@ async function route(req, res, pathname, query) {
             fromStationName: station.name,
             toStationName: destination.name,
             departTime: check.departTime || train.departTime,
-            arriveTime: train.arriveTime,
+            arriveTime: computeArriveTime(db, train),
             price: displaySeat ? displaySeat.price : railwayRouteFare(db, train, station.id, destination.stationId, '二等座'),
             seats: seatViews,
             stops: stops.map((s) => s.name),
@@ -2511,7 +2586,11 @@ async function route(req, res, pathname, query) {
         toStationId: destinationId,
         toStationName: destination.name,
         departTime: train.departTime,
-        arriveTime: train.arriveTime,
+        arriveTime: computeArriveTime(db, train),
+        platform: train.platform || '',
+        gate: train.gate || '',
+        tempPlatform: train.tempPlatform || '',
+        tempGate: train.tempGate || '',
         date,
         seatType,
         price: basePrice,
@@ -2887,6 +2966,29 @@ async function route(req, res, pathname, query) {
       saveDB();
       broadcast('checkin', liveSnapshot(db));
       return ok(res, { order: railwayOrderJson(db, order) }, '已记录检票');
+    }
+
+    /* 模组自动分配站台回写：Create 侧选定空闲站台后把站台/检票口写回订单 */
+    if (second === 'orders' && third && fourth === 'platform' && method === 'POST') {
+      if (!railwayInternalOk(db, req)) return fail(res, 401, '缺少内部访问密钥');
+      const order = (db.orders || []).find((o) => o.orderNo === third || o.id === third);
+      if (!order) return fail(res, 404, '订单不存在');
+      const body = await readBody(req);
+      const platform = String(body.platform || '').trim();
+      const gate = String(body.gate || '').trim();
+      if (platform) order.platform = platform;
+      if (gate) order.gate = gate;
+      order.updatedAt = new Date().toISOString();
+      addLog(db, {
+        action: 'railway.platform.assign',
+        actor: 'mod',
+        role: 'system',
+        target: order.orderNo,
+        detail: `自动分配站台 ${platform || '-'}${gate ? ' 检票口 ' + gate : ''}`,
+        level: 'info',
+      });
+      saveDB();
+      return ok(res, { order: railwayOrderJson(db, order) }, '站台已回写');
     }
 
     /* 开检状态（闸机校验） */
@@ -3633,8 +3735,9 @@ async function route(req, res, pathname, query) {
       if (!findStation(db, fromStationId) || !findStation(db, toStationId))
         return fail(res, 400, '出发站或到达站不存在');
       if (fromStationId === toStationId) return fail(res, 400, '出发站与到达站不能相同');
-      if (!isValidTime(departTime) || !isValidTime(arriveTime))
-        return fail(res, 400, '出发/到达时间格式应为 HH:MM');
+      if (!isValidTime(departTime)) return fail(res, 400, '出发时间格式应为 HH:MM');
+      if (arriveTime && !isValidTime(arriveTime))
+        return fail(res, 400, '到达时间格式应为 HH:MM（留空将按里程自动推算）');
       if (seats.error) return fail(res, 400, seats.error);
       const train = {
         id: newId('t'),
@@ -3725,8 +3828,9 @@ async function route(req, res, pathname, query) {
           train.departTime = body.departTime;
         }
         if (body.arriveTime !== undefined) {
-          if (!isValidTime(body.arriveTime)) return fail(res, 400, '到达时间格式应为 HH:MM');
-          train.arriveTime = body.arriveTime;
+          const arr = String(body.arriveTime || '').trim();
+          if (arr && !isValidTime(arr)) return fail(res, 400, '到达时间格式应为 HH:MM（留空将按里程自动推算）');
+          train.arriveTime = arr;
         }
         if (body.platform !== undefined) {
           const v = String(body.platform).trim();
@@ -3995,6 +4099,21 @@ async function route(req, res, pathname, query) {
         const v = Number(body.maxFare);
         if (!Number.isFinite(v) || v < 1 || v > 999) return fail(res, 400, '最高票价需在 1~999 绿宝石之间');
         next.maxFare = v;
+      }
+      if (body.highspeedSpeedKmh !== undefined) {
+        const v = Number(body.highspeedSpeedKmh);
+        if (!Number.isFinite(v) || v < 1 || v > 300) return fail(res, 400, '高速/普速平均速度需在 1~300 km/h 之间');
+        next.highspeedSpeedKmh = v;
+      }
+      if (body.metroSpeedKmh !== undefined) {
+        const v = Number(body.metroSpeedKmh);
+        if (!Number.isFinite(v) || v < 1 || v > 300) return fail(res, 400, '地铁平均速度需在 1~300 km/h 之间');
+        next.metroSpeedKmh = v;
+      }
+      if (body.defaultDwellMin !== undefined) {
+        const v = Number(body.defaultDwellMin);
+        if (!Number.isInteger(v) || v < 0 || v > 120) return fail(res, 400, '默认中间站停车分钟需为 0~120 的整数');
+        next.defaultDwellMin = v;
       }
       if (body.railwayAdminToken !== undefined) {
         next.railwayAdminToken = String(body.railwayAdminToken).trim().slice(0, 80);
@@ -4534,6 +4653,8 @@ async function route(req, res, pathname, query) {
         userPhone: user.phone,
         trainId: train.id,
         trainNo: train.trainNo,
+        platform: train.platform || '',
+        gate: train.gate || '',
         date,
         seatType: noSeat ? '无座' : seat.type,
         fareSeatType: noSeat ? fareSeat.type : seat.type,
@@ -4703,6 +4824,8 @@ async function route(req, res, pathname, query) {
         userPhone: user ? user.phone : '',
         trainId: train.id,
         trainNo: train.trainNo,
+        platform: train.platform || '',
+        gate: train.gate || '',
         date,
         seatType: seat.type,
         price: basePrice,
@@ -5241,6 +5364,8 @@ async function route(req, res, pathname, query) {
         userPhone: user.phone,
         trainId: train.id,
         trainNo: train.trainNo,
+        platform: train.platform || '',
+        gate: train.gate || '',
         date,
         seatType,
         price: webBasePrice,

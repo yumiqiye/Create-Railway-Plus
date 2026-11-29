@@ -93,7 +93,7 @@
             <n-input v-model:value="form.departTime" placeholder="HH:MM，例如 07:00" maxlength="5" />
           </n-form-item>
           <n-form-item label="到达时刻" path="arriveTime">
-            <n-input v-model:value="form.arriveTime" placeholder="HH:MM，次日到达也按此时刻填写" maxlength="5" />
+            <n-input v-model:value="form.arriveTime" placeholder="HH:MM，留空按里程自动推算" maxlength="5" />
           </n-form-item>
           <n-form-item label="途径时长">
             <span class="duration-hint">{{ durationHint }}</span>
@@ -161,12 +161,22 @@
                 <span class="stop-index">{{ index + 1 }}</span>
                 <span class="stop-name">{{ stationNameById(stop.stationId) }}</span>
                 <n-input-number v-model:value="stop.km" :min="0" :precision="1" size="small" placeholder="里程 km" style="width: 120px" />
+                <n-input-number
+                  v-if="index > 0 && index < form.stops.length - 1"
+                  v-model:value="stop.dwellMin"
+                  :min="0"
+                  :max="120"
+                  :precision="0"
+                  size="small"
+                  placeholder="停车分"
+                  style="width: 110px"
+                />
                 <n-button quaternary type="error" size="small" @click="removeStop(index)">删除</n-button>
               </div>
               <div v-if="!form.stops.length" class="stop-empty">尚未选择经停站</div>
               <n-space style="margin-top: 8px">
                 <n-button dashed size="small" @click="fillEndpoints">用出发/到达站填充</n-button>
-                <span class="hint">拖动行可调整经停顺序，顺序即列车运行方向；里程用于区间票价计算。</span>
+                <span class="hint">拖动行可调整经停顺序，顺序即列车运行方向；里程用于区间票价，中间站可填停车分钟计入历时推算。</span>
               </n-space>
             </div>
           </n-form-item>
@@ -175,13 +185,11 @@
           <div class="seat-editor">
             <div class="seat-head">
               <span>席别</span>
-              <span>参考票价（元）</span>
               <span>定员（张）</span>
               <span></span>
             </div>
             <div v-for="(seat, index) in form.seats" :key="index" class="seat-row">
               <n-select v-model:value="seat.type" :options="seatOptions" placeholder="席别" />
-              <n-input-number v-model:value="seat.price" :min="0.1" :precision="1" placeholder="票价" />
               <n-input-number v-model:value="seat.total" :min="1" :precision="0" placeholder="定员" />
               <n-button quaternary type="error" :disabled="form.seats.length <= 1" @click="removeSeat(index)">
                 删除
@@ -289,8 +297,8 @@
     tempPlatform: '',
     runtimeNote: '',
     landmarkColor: '蓝色',
-    stops: [] as Array<{ stationId: string; km: number | null }>,
-    seats: [] as Array<{ type: string | null; price: number | null; total: number | null }>,
+    stops: [] as Array<{ stationId: string; km: number | null; dwellMin: number | null }>,
+    seats: [] as Array<{ type: string | null; total: number | null }>,
   });
 
   const stopPicker = ref<string[]>([]);
@@ -304,7 +312,7 @@
   function onStopPick(values: string[]) {
     values.forEach((id) => {
       if (!form.stops.some((s) => s.stationId === id)) {
-        form.stops.push({ stationId: id, km: null });
+        form.stops.push({ stationId: id, km: null, dwellMin: null });
       }
     });
     stopPicker.value = [];
@@ -326,7 +334,7 @@
     const ids = [form.fromStationId, form.toStationId];
     ids.forEach((id, index) => {
       if (!form.stops.some((s) => s.stationId === id)) {
-        form.stops.push({ stationId: id, km: index === 0 ? 0 : null });
+        form.stops.push({ stationId: id, km: index === 0 ? 0 : null, dwellMin: null });
       }
     });
   }
@@ -338,8 +346,12 @@
   const durationHint = computed(() => {
     const dep = form.departTime;
     const arr = form.arriveTime;
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dep) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(arr)) {
-      return '填写正确的出发/到达时刻后自动计算';
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dep)) {
+      return '填写出发时刻后自动计算历时';
+    }
+    if (!arr) return '到达时刻留空将按里程自动推算';
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(arr)) {
+      return '到达时刻格式应为 HH:MM';
     }
     const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
     let diff = toMin(arr) - toMin(dep);
@@ -361,8 +373,14 @@
       { pattern: /^([01]\d|2[0-3]):[0-5]\d$/, message: '格式为 HH:MM', trigger: ['blur', 'input'] },
     ],
     arriveTime: [
-      { required: true, message: '请输入到达时刻', trigger: ['blur', 'input'] },
-      { pattern: /^([01]\d|2[0-3]):[0-5]\d$/, message: '格式为 HH:MM', trigger: ['blur', 'input'] },
+      {
+        validator(_rule: unknown, value: string) {
+          if (!value) return true;
+          return /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+        },
+        message: '格式为 HH:MM，留空将按里程自动推算',
+        trigger: ['blur', 'input'],
+      },
     ],
     platform: [
       { required: true, message: '请输入站台', trigger: ['blur', 'input'] },
@@ -567,7 +585,7 @@
     form.landmarkColor = '蓝色';
     form.stops = [];
     stopPicker.value = [];
-    form.seats = [{ type: '二等座', price: null, total: null }];
+    form.seats = [{ type: '二等座', total: null }];
     editingId.value = '';
     editingRow.value = null;
     formRef.value?.restoreValidation();
@@ -584,24 +602,24 @@
     editingId.value = row.id;
     editingRow.value = row;
     form.trainNo = row.trainNo;
-    form.stops = (row.stops || []).map((s) => ({ stationId: s.stationId, km: s.km }));
+    form.stops = (row.stops || []).map((s) => ({ stationId: s.stationId, km: s.km, dwellMin: s.dwellMin ?? null }));
     form.type = row.type;
     form.fromStationId = row.fromStationId;
     form.toStationId = row.toStationId;
     form.departTime = row.baseDepartTime || row.departTime;
-    form.arriveTime = row.arriveTime;
+    form.arriveTime = row.baseArriveTime || '';
     form.platform = row.basePlatform || row.platform || '1';
     form.gate = row.baseGate || row.gate || 'A';
     form.runtimeDate = row.runtimeDate || todayKey();
     applyRuntimeForDate(row, form.runtimeDate);
     form.landmarkColor = row.landmarkColor || '蓝色';
-    form.seats = (row.seats || []).map((s) => ({ type: s.type, price: s.price, total: s.total }));
+    form.seats = (row.seats || []).map((s) => ({ type: s.type, total: s.total }));
     formRef.value?.restoreValidation();
     showDrawer.value = true;
   }
 
   function addSeat() {
-    form.seats.push({ type: null, price: null, total: null });
+    form.seats.push({ type: null, total: null });
   }
 
   function removeSeat(index: number) {
@@ -614,7 +632,6 @@
     for (const seat of form.seats) {
       if (!seat.type) return '请选择席别';
       if (seen.has(seat.type)) return `席别重复：${seat.type}`;
-      if (!seat.price || seat.price <= 0) return `${seat.type} 票价必须大于 0`;
       if (!seat.total || seat.total <= 0) return `${seat.type} 定员必须为正整数`;
       seen.add(seat.type);
     }
@@ -645,8 +662,8 @@
         tempPlatform: form.tempPlatform.trim(),
         runtimeNote: form.runtimeNote.trim(),
         landmarkColor: form.landmarkColor,
-        stops: form.stops.map((s) => ({ stationId: s.stationId, km: Number(s.km) || 0 })),
-        seats: form.seats.map((s) => ({ type: s.type, price: s.price, total: s.total })),
+        stops: form.stops.map((s) => ({ stationId: s.stationId, km: Number(s.km) || 0, dwellMin: s.dwellMin == null ? 0 : Number(s.dwellMin) || 0 })),
+        seats: form.seats.map((s) => ({ type: s.type, total: s.total })),
       };
       try {
         if (isEdit.value) {

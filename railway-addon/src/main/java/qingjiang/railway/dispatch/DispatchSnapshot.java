@@ -29,6 +29,24 @@ public final class DispatchSnapshot {
     private static int winStartTicks = -1;
     private static volatile double lastTps = 20.0;
 
+    /** 按 10 秒周期重算的预计到达缓存：trainId -> [剩余秒数(可为 -1), 计算时刻毫秒]。 */
+    private static volatile Map<String, long[]> etaCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 每 200 tick（10 秒）由调度服务端调用一次，用剩余轨道里程 ÷ 实际速度刷新 ETA。 */
+    public static void refreshEtaCache() {
+        Map<String, long[]> next = new java.util.concurrent.ConcurrentHashMap<>();
+        long now = System.currentTimeMillis();
+        for (DispatchBridge.TrainView t : DispatchBridge.collectTrains()) {
+            double speed = Math.abs(t.speed) * 20.0; // 格/秒
+            double etaSeconds = -1;
+            if (t.distanceToDest > 0 && speed > 0.05) {
+                etaSeconds = t.distanceToDest / speed;
+            }
+            next.put(t.id, new long[]{(long) etaSeconds, now});
+        }
+        etaCache = next;
+    }
+
     private DispatchSnapshot() {
     }
 
@@ -280,11 +298,19 @@ public final class DispatchSnapshot {
         }
         train.addProperty("plannedTime", planned);
 
-        // Create 的 speed 带方向符号（反向行驶为负），算 ETA 必须取绝对值
-        double speed = Math.abs(t.speed) * 20.0; // 格/秒
-        double etaSeconds = -1;
-        if (t.distanceToDest > 0 && speed > 0.05) {
-            etaSeconds = t.distanceToDest / speed;
+        // Create 的 speed 带方向符号（反向行驶为负），算 ETA 必须取绝对值。
+        // ETA 由 10 秒周期的 refreshEtaCache 重算；展示时扣减缓存后已流逝的时间，缓存缺失回退即时估算。
+        long[] cached = etaCache.get(t.id);
+        double etaSeconds;
+        if (cached != null) {
+            long ageMs = Math.max(0, now - cached[1]);
+            etaSeconds = cached[0] < 0 ? -1 : Math.max(0, cached[0] - ageMs / 1000.0);
+        } else {
+            double speed = Math.abs(t.speed) * 20.0; // 格/秒
+            etaSeconds = -1;
+            if (t.distanceToDest > 0 && speed > 0.05) {
+                etaSeconds = t.distanceToDest / speed;
+            }
         }
         train.addProperty("etaSeconds", etaSeconds < 0 ? -1 : Math.round(etaSeconds));
         long etaMillis = etaSeconds < 0 ? -1 : now + (long) (etaSeconds * 1000);

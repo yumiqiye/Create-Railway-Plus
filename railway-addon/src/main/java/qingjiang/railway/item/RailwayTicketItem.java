@@ -22,5 +22,13 @@ public class RailwayTicketItem extends Item {
         if (!orderNo.isBlank()) {
             tooltip.add(Component.literal("订单号：" + orderNo).withStyle(ChatFormatting.GRAY));
         }
+        String platform = qingjiang.railway.TicketNbt.platform(stack);
+        String gate = qingjiang.railway.TicketNbt.gate(stack);
+        if (!platform.isBlank()) {
+            tooltip.add(Component.literal("站台：" + platform).withStyle(ChatFormatting.YELLOW));
+        }
+        if (!gate.isBlank()) {
+            tooltip.add(Component.literal("检票口：" + gate).withStyle(ChatFormatting.YELLOW));
+        }
     }
 }

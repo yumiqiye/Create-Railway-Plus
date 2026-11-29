@@ -512,6 +512,7 @@ function hoverEntity(mx, my, e) {
     html = '<b>' + esc(tr.name) + '</b><div><span class="k">状态 </span>' + esc(tr.status) + ' · ' + Math.round(tr.speedKph) + ' km/h</div>'
       + '<div><span class="k">下一站 </span>' + esc(tr.nextStationName || '—') + '</div>'
       + '<div><span class="k">距离 </span>' + (tr.distanceToDest >= 0 ? Math.round(tr.distanceToDest) + ' 格' : '—') + '</div>'
+      + '<div><span class="k">预计到达 </span>' + esc(tr.etaClock || '—') + '</div>'
       + '<div><span class="k">载客 </span>' + tr.passengers + ' 人</div>';
   } else if (sig) {
     html = '<b>信号机 ' + esc(sig.type || '') + '</b><div><span class="k">状态 </span>' + esc(sig.state)
@@ -613,6 +614,13 @@ function renderSignals() {
 /* ---------------- 面板：时刻表 ---------------- */
 function renderTimetable() {
   const box = $('#panel-timetable');
+  // 轮询重绘前保留当前已选，避免正在填的排点被冲掉
+  const prev = {
+    train: $('#ttTrain') ? $('#ttTrain').value : '',
+    grp: $('#ttGroup') ? $('#ttGroup').value : '',
+    plat: $('#ttPlatform') ? $('#ttPlatform').value : '',
+    time: $('#ttTime') ? $('#ttTime').value : '',
+  };
   const rows = [];
   S.trains.forEach(t => {
     const tt = t.timetable || {};
@@ -625,10 +633,11 @@ function renderTimetable() {
     });
   });
   const trainOpts = S.trains.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('');
-  const grpOpts = groupsForDim(S.dim).map(g => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('');
-  const firstGrp = groupsForDim(S.dim)[0];
-  const firstPlats = firstGrp ? platsForGroup(firstGrp.id, firstGrp.dimension) : [];
-  const platOpts = firstPlats.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  const grpList = groupsForDim(S.dim);
+  const grpOpts = grpList.map(g => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('');
+  const grpId = grpList.some(g => g.id === prev.grp) ? prev.grp : (grpList[0] && grpList[0].id) || '';
+  const plats = platsForGroup(grpId, S.dim);
+  const platOpts = plats.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   box.innerHTML = `<div class="section">排点</div>
     <div class="card">
       <div class="row"><span>列车</span><select id="ttTrain">${trainOpts || '<option value="">无列车</option>'}</select></div>
@@ -642,6 +651,11 @@ function renderTimetable() {
     ${rows.length ? `<div class="card" style="padding:8px"><table class="tbl">
       <tr><th>列车</th><th>车站</th><th>计划</th><th>预计</th><th>状态</th></tr>${rows.join('')}</table></div>`
       : '<div class="empty">还没有排点<br><small>排点后会自动按实际速度推算到达时间与早晚点</small></div>'}`;
+  const trainEl = $('#ttTrain'); if (trainEl && prev.train) trainEl.value = prev.train;
+  const grpEl = $('#ttGroup'); if (grpEl && grpId) grpEl.value = grpId;
+  const platEl = $('#ttPlatform');
+  if (platEl) platEl.value = plats.some(p => p.id === prev.plat) ? prev.plat : (plats[0] && plats[0].id) || '';
+  const timeEl = $('#ttTime'); if (timeEl) timeEl.value = prev.time || '';
 }
 
 /* ---------------- 面板：设置 ---------------- */

@@ -163,6 +163,7 @@ public final class ManualService {
     }
 
     private static void giveTicket(ServerPlayer target, JsonObject order) {
+        PlatformAssign.ensureAssigned(order);
         ItemStack ticket = CrhCompat.newTicketStack();
         TicketNbt.writeTicket(ticket, order, target.getGameProfile().getName(), RailwayWeb.str(order, "idNo", ""));
         give(target, ticket);

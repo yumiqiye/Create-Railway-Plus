@@ -29,14 +29,14 @@ side="BOTH"
 
 [[dependencies.railway_plus]]
 modId="mcef"
-type="optional"
+type="required"
 versionRange="[2.1,)"
 ordering="AFTER"
 side="CLIENT"
 
 [[dependencies.railway_plus]]
 modId="create"
-type="optional"
+type="required"
 versionRange="[6.0.7,)"
 ordering="AFTER"
 side="BOTH"

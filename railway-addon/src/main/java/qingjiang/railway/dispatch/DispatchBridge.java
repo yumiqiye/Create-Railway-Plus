@@ -563,8 +563,20 @@ public final class DispatchBridge {
         return out;
     }
 
-    public static List<SignalView> collectSignals(MinecraftServer server) {
-        if (!available()) return new ArrayList<>();
+    /** 按逻辑车站名挑选空闲站台：优先既无本站列车、也无即将进站列车的站台；没有空闲时回退到该站任一站台。 */
+    public static PlatformView idlePlatformForStation(String stationName) {
+        if (!available() || stationName == null || stationName.isBlank()) return null;
+        String name = stationName.trim();
+        PlatformView fallback = null;
+        for (PlatformView p : collectPlatforms()) {
+            if (!name.equals(p.groupName) && !name.equals(p.name)) continue;
+            if (!p.present && !p.imminent) return p;
+            if (fallback == null) fallback = p;
+        }
+        return fallback;
+    }
+
+    public static List<SignalView> collectSignals(MinecraftServer server) {        if (!available()) return new ArrayList<>();
         Map<String, SignalView> uniq = new LinkedHashMap<>();
         Map<UUID, Object> groups = map(get(F_GROUPS, manager()));
         for (Object graph : map(get(F_GRAPHS, manager())).values()) {
