@@ -557,7 +557,8 @@ function renderTrains() {
     const onBoard = (t.onBoard || []).length ? '（' + t.onBoard.map(esc).join('、') + '）' : '';
     return `<div class="card${S.selectedTrain === t.id ? ' sel' : ''}" data-train="${esc(t.id)}">
       <h3>${esc(t.name)}<span class="id">#${esc(shortId(t.id))}</span>
-        <span class="badge ${statusClass}" style="margin-left:auto">${esc(t.status)}</span></h3>
+        <span class="badge ${statusClass}" style="margin-left:auto">${esc(t.status)}</span>
+        ${t.manualLocked ? '<span class="badge manual">人工接管</span>' : ''}</h3>
       <div class="row"><span>速度</span><b>${Math.round(t.speedKph)} km/h</b></div>
       <div class="row"><span>下一站</span><b>${esc(t.nextStationName || '—')}</b></div>
       <div class="row"><span>剩余 / 预计到达</span><b>${t.distanceToDest >= 0 ? Math.round(t.distanceToDest) + ' 格' : '—'} · ${esc(t.etaClock)}</b></div>
@@ -568,6 +569,7 @@ function renderTrains() {
         <select class="grpsel" data-train="${esc(t.id)}">${grpOpts || '<option value="">无车站</option>'}</select>
         <select class="stsel" data-train="${esc(t.id)}">${platOpts || '<option value="">无站台</option>'}</select>
         <button class="mini primary" data-act="dest" data-train="${esc(t.id)}">改派下一站</button>
+        ${t.manualLocked ? `<button class="mini" data-act="release" data-train="${esc(t.id)}">交还自动</button>` : ''}
       </div>
       <div class="actions">
         <input type="time" step="1" class="tin" data-train="${esc(t.id)}" value="${esc(form.time || t.plannedTime || '')}">
@@ -798,6 +800,9 @@ function bind() {
       const stationId = sel && sel.value;
       if (!stationId) return toast('请先选择车站与站台', false);
       action('/api/destination', { trainId, stationId, stationName: platformName(stationId) }, '已改派目的地');
+    }
+    if (btn.dataset.act === 'release') {
+      action('/api/release', { trainId }, '已交还自动调度');
     }
     if (btn.dataset.act === 'tt') {
       const input = $('#panel-trains .tin[data-train="' + trainId.replace(/"/g, '\\"') + '"]');

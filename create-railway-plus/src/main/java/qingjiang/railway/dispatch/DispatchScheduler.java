@@ -186,6 +186,7 @@ public final class DispatchScheduler {
         if (existing != null) {
             DispatchBridge.TrainView et = trainById.get(existing);
             if (et != null && !et.derailed) {
+                if (DispatchBridge.isManualLocked(existing)) return existing; // 人工接管，自动不干预
                 if (arrivedAtPlatform(et, starts)) return existing;
                 // 既有担当车尚未到起点站：再尝试候选站台；仍失败则释放纳入重选。
                 for (DispatchBridge.PlatformView p : starts) {
@@ -218,6 +219,7 @@ public final class DispatchScheduler {
         for (DispatchBridge.TrainView t : trainById.values()) {
             if (t.id == null || t.id.isEmpty()) continue;
             if (namedBound.contains(t.id) || assignedToTrain.containsKey(t.id)) { used++; continue; }
+            if (DispatchBridge.isManualLocked(t.id)) { used++; continue; }
             if (t.derailed) { used++; continue; }
             if (t.passengers != 0) { onboard++; continue; } // 有客不参与
             if (!start0.dimension.equals(t.dimension)) { wrongDim++; continue; }
@@ -310,6 +312,10 @@ public final class DispatchScheduler {
             return;
         }
         if (t.derailed) return;
+        if (DispatchBridge.isManualLocked(trainId)) {
+            logOnce(trainId + "|manual", log, "[" + source + "] 跳过自动调度：" + t.name + " 已被调度台人工接管");
+            return;
+        }
         if (targets == null || targets.isEmpty()) return;
 
         if (gateByTime) {

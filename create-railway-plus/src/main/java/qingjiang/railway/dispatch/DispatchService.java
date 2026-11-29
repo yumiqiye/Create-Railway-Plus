@@ -62,6 +62,7 @@ public final class DispatchService {
 
     public void stop() {
         scheduler.reset();
+        DispatchBridge.clearManualLocks();
         try {
             web.close();
         } catch (Throwable ignored) {
@@ -170,7 +171,18 @@ public final class DispatchService {
             String trainId = str(payload, "trainId");
             String platformId = str(payload, "stationId");
             result = DispatchBridge.setDestination(trainId, platformId);
-            if (ok(result)) log("列车改派目的地 -> " + str(payload, "stationName", platformId));
+            if (ok(result)) {
+                DispatchBridge.lockManual(trainId, platformId);
+                log("列车人工接管并改派目的地 -> " + str(payload, "stationName", platformId)
+                        + "（自动调度不再覆盖，可在列车卡片交还自动）");
+            }
+        } else if ("release".equals(type)) {
+            String trainId = str(payload, "trainId");
+            DispatchBridge.releaseManual(trainId);
+            result = new JsonObject();
+            result.addProperty("ok", true);
+            result.addProperty("message", "已交还自动调度");
+            log("列车交还自动调度：" + trainId);
         } else {
             result = fail("未知指令: " + type);
         }
@@ -289,6 +301,12 @@ public final class DispatchService {
             JsonObject payload = parse(body);
             if (payload == null) return DispatchWebServer.Response.json(400, "{\"ok\":false,\"message\":\"JSON 无效\"}");
             return DispatchWebServer.Response.json(GSON.toJson(runOnServer("destination", payload)));
+        }
+        if ("/api/release".equals(path)) {
+            if (!"POST".equals(method)) return DispatchWebServer.Response.json(405, "{\"ok\":false,\"message\":\"请使用 POST\"}");
+            JsonObject payload = parse(body);
+            if (payload == null) return DispatchWebServer.Response.json(400, "{\"ok\":false,\"message\":\"JSON 无效\"}");
+            return DispatchWebServer.Response.json(GSON.toJson(runOnServer("release", payload)));
         }
         if ("/api/config".equals(path)) {
             if ("POST".equals(method)) {

@@ -104,6 +104,9 @@ public final class DispatchBridge {
     private static Object EPT_SIGNAL, EPT_STATION;
     private static final Map<String, TrackCache> TRACK_CACHE = new ConcurrentHashMap<>();
 
+    /** 人工接管锁定：trainId -> 人工指定站台 id；锁定期间自动调度不得改派该列车。 */
+    private static final Map<String, String> MANUAL_LOCK = new ConcurrentHashMap<>();
+
     private static final class TrackCache {
         int checksum = Integer.MIN_VALUE;
         String json = "[]";
@@ -828,6 +831,30 @@ public final class DispatchBridge {
         r.addProperty("message", "调度指令已下达：下一站 " + String.valueOf(stationName)
                 + (dist == null ? "" : "（剩余 " + Math.round(dist.doubleValue()) + " 格）"));
         return r;
+    }
+
+    /** 人工接管：锁定列车，自动时刻表调度不得再改派其目的地。 */
+    public static void lockManual(String trainId, String platformId) {
+        if (trainId == null || trainId.isEmpty()) return;
+        MANUAL_LOCK.put(trainId, platformId == null ? "" : platformId);
+    }
+
+    /** 交还自动调度，解除人工接管。 */
+    public static void releaseManual(String trainId) {
+        if (trainId != null) MANUAL_LOCK.remove(trainId);
+    }
+
+    public static boolean isManualLocked(String trainId) {
+        return trainId != null && MANUAL_LOCK.containsKey(trainId);
+    }
+
+    /** 快照输出用：trainId -> 人工指定站台 id。 */
+    public static Map<String, String> manualLocks() {
+        return Collections.unmodifiableMap(MANUAL_LOCK);
+    }
+
+    public static void clearManualLocks() {
+        MANUAL_LOCK.clear();
     }
 
     private static Object findPlatform(String platformId) {

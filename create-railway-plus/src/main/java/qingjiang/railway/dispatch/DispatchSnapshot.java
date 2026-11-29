@@ -186,6 +186,9 @@ public final class DispatchSnapshot {
             j.addProperty("nextStationName", t.nextStationName);
             j.addProperty("stationId", t.stationId);
             j.addProperty("stationName", t.stationName);
+            String manualTarget = DispatchBridge.manualLocks().get(t.id);
+            j.addProperty("manualLocked", manualTarget != null);
+            j.addProperty("manualTargetId", manualTarget == null ? "" : manualTarget);
             j.addProperty("distanceToDest", t.distanceToDest < 0 ? -1 : Math.round(t.distanceToDest));
 
             JsonArray onBoard = new JsonArray();

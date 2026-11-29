@@ -168,6 +168,8 @@ html[data-theme="light"] .legend{background:rgba(255,255,255,.7)}
 .badge.late{color:var(--danger);border-color:rgba(255,90,95,.45);animation:pulseRed 1.6s infinite}
 .badge.early{color:var(--accent2);border-color:rgba(255,176,32,.45)}
 .badge.warn{color:var(--warn);border-color:rgba(255,209,102,.45)}
+.badge.manual{color:#b07dff;border-color:rgba(176,125,255,.45)}
+html[data-theme="light"] .badge.manual{color:#7a3fd1;border-color:rgba(122,63,209,.4)}
 @keyframes pulseRed{0%,100%{box-shadow:0 0 0 0 rgba(255,90,95,.0)}50%{box-shadow:0 0 10px 0 rgba(255,90,95,.45)}}
 .states{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .states .dot{width:9px;height:9px;border-radius:50%;align-self:center}
