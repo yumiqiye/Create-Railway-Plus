@@ -94,6 +94,7 @@ public final class RailwayEvents {
                 }
             }
             if (DispatchService.SERVICE != null) DispatchService.SERVICE.onEndTick(server);
+            EmbeddedWebService.notifyPlayers(server);
             if (tickCounter % 20 == 0) {
                 VehicleDisplayUpdater.tick(server);
             }

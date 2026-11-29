@@ -1,10 +1,16 @@
 package qingjiang.railway;
 
+import net.minecraft.network.chat.Component;
+import net.minecraft.ChatFormatting;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.fml.loading.FMLPaths;
 
+import java.awt.Desktop;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -13,6 +19,10 @@ import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -22,21 +32,59 @@ import java.util.zip.ZipInputStream;
  * Node 生产依赖首次启动时在配置目录自动安装，不打进 Jar。
  */
 public final class EmbeddedWebService {
+
+    /** 内嵌票务服务状态，用于在游戏内向玩家提示故障原因。 */
+    public enum ServiceStatus {
+        OK, NOT_EMBEDDED, NODE_MISSING, DEPS_FAILED, LAUNCH_FAILED
+    }
+
+    private static final String NODE_SITE = "https://nodejs.org/";
+
     private static Process ticketProcess;
     private static Process adminProcess;
     private static boolean started;
 
+    private static volatile ServiceStatus status = ServiceStatus.OK;
+    private static volatile String lastError = "";
+    /** 已收到故障提示的玩家，避免每轮重复刷屏。 */
+    private static final Set<UUID> notified = ConcurrentHashMap.newKeySet();
+
     private EmbeddedWebService() {}
 
+    public static ServiceStatus status() { return status; }
+
+    public static String lastError() { return lastError; }
+
     public static synchronized void startIfEnabled() {
-        if (!RailwayConfig.embedWeb() || started) return;
+        if (started) return;
+        notified.clear();
+        if (!RailwayConfig.embedWeb()) {
+            status = ServiceStatus.NOT_EMBEDDED;
+            return;
+        }
         try {
+            if (!detectNode()) {
+                status = ServiceStatus.NODE_MISSING;
+                lastError = "未检测到 Node.js，已在浏览器打开官网；请安装 LTS 版本后重启游戏";
+                openBrowser(NODE_SITE);
+                RailwayAddon.LOGGER.error("[railway-plus] {}", lastError);
+                return;
+            }
+
             Path root = FMLPaths.CONFIGDIR.get().resolve("railway_plus/web");
             Path embedded = root.resolve("embedded");
             Files.createDirectories(root.resolve("data"));
             extractBundle(embedded);
             writeConfig(embedded);
-            ensureDependencies(embedded);
+            try {
+                ensureDependencies(embedded);
+            } catch (Exception depErr) {
+                status = ServiceStatus.DEPS_FAILED;
+                lastError = "票务依赖下载/安装失败（网络或 npm 源问题）：" + depErr.getMessage();
+                RailwayAddon.LOGGER.error("[railway-plus] 依赖安装失败", depErr);
+                stop();
+                return;
+            }
 
             int ticketPort = RailwayConfig.ticketPort();
             int adminPort = RailwayConfig.adminPort();
@@ -48,10 +96,75 @@ public final class EmbeddedWebService {
             }
             adminProcess = launch(embedded, Path.of("admin-server.js"), env);
             started = true;
+            status = ServiceStatus.OK;
             RailwayAddon.LOGGER.info("[railway-plus] 内嵌网页服务已启动：ticket={}, admin={}", ticketPort, adminPort);
         } catch (Exception e) {
+            if (status != ServiceStatus.DEPS_FAILED) {
+                status = ServiceStatus.LAUNCH_FAILED;
+                lastError = "内嵌票务后端启动失败：" + e.getMessage();
+            }
             RailwayAddon.LOGGER.error("[railway-plus] 内嵌网页服务启动失败，将回退到配置的外部地址", e);
             stop();
+        }
+    }
+
+    /** 检测本机 Node 是否可用：执行 node --version，2 秒内退出码 0 视为可用。 */
+    private static boolean detectNode() {
+        String cmd = RailwayConfig.nodeCommand();
+        Process p = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder(cmd, "--version");
+            pb.redirectErrorStream(true);
+            p = pb.start();
+            byte[] out = p.getInputStream().readAllBytes();
+            if (!p.waitFor(2, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return false;
+            }
+            String version = new String(out, StandardCharsets.UTF_8);
+            return p.exitValue() == 0 && version.matches(".*v?\\d+\\.\\d+.*");
+        } catch (Throwable t) {
+            RailwayAddon.LOGGER.warn("[railway-plus] Node 检测异常：{}", t.toString());
+            return false;
+        } finally {
+            if (p != null && p.isAlive()) p.destroyForcibly();
+        }
+    }
+
+    /** 用系统默认浏览器打开指定网址；无头/Desktop 不可用时按系统降级调用。 */
+    private static void openBrowser(String url) {
+        try {
+            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                Desktop.getDesktop().browse(new URI(url));
+                return;
+            }
+        } catch (Throwable ignored) {
+            // 继续走系统命令降级。
+        }
+        try {
+            String os = System.getProperty("os.name", "").toLowerCase();
+            if (os.contains("win")) {
+                new ProcessBuilder("cmd", "/c", "start", "", url).start();
+            } else if (os.contains("mac")) {
+                new ProcessBuilder("open", url).start();
+            } else {
+                new ProcessBuilder("xdg-open", url).start();
+            }
+        } catch (Throwable t) {
+            RailwayAddon.LOGGER.warn("[railway-plus] 无法自动打开浏览器：{}", t.toString());
+        }
+    }
+
+    /** 服务端 tick 调用：内嵌服务异常时，向在线玩家推送一次明确提示。 */
+    public static void notifyPlayers(MinecraftServer server) {
+        if (server == null) return;
+        if (status == ServiceStatus.OK || status == ServiceStatus.NOT_EMBEDDED) return;
+        ChatFormatting color = status == ServiceStatus.NODE_MISSING ? ChatFormatting.YELLOW : ChatFormatting.RED;
+        Component comp = Component.literal("[铁路增强] " + lastError).withStyle(color);
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (notified.add(player.getUUID())) {
+                player.displayClientMessage(comp, false);
+            }
         }
     }
 
