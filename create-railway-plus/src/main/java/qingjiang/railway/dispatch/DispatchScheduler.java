@@ -74,6 +74,21 @@ public final class DispatchScheduler {
             if (!nid.isEmpty()) namedBound.add(nid);
         }
 
+        // 回收后端已不在时刻表中的车次兜底绑定，避免车底被幽灵占用、新车次无车可派。
+        if (!backend.isEmpty()) {
+            Set<String> currentNos = new HashSet<>();
+            for (ScheduleBridge.BackendTrain bt : backend) {
+                String no = bt.trainNo() == null ? "" : bt.trainNo().trim();
+                if (!no.isEmpty()) currentNos.add(no);
+            }
+            for (String no : new ArrayList<>(assignedTrain.keySet())) {
+                if (!currentNos.contains(no)) {
+                    releaseAssignment(no);
+                    logOnce("released|" + no, log, "[兜底车底] 车次 " + no + " 已不在时刻表，释放担当车底");
+                }
+            }
+        }
+
         for (ScheduleBridge.BackendTrain bt : backend) {
             String trainId = ScheduleBridge.matchTrainId(bt, trainById);
             boolean manualBound = !trainId.isEmpty();
