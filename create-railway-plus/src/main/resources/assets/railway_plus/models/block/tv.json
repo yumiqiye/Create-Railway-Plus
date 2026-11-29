@@ -1,6 +1,12 @@
 {
-  "parent": "minecraft:block/cube_all",
+  "parent": "minecraft:block/cube",
   "textures": {
-    "all": "railway_plus:block/computer"
+    "particle": "minecraft:block/polished_blackstone",
+    "down": "minecraft:block/polished_blackstone",
+    "up": "minecraft:block/polished_blackstone",
+    "north": "minecraft:block/black_concrete",
+    "south": "minecraft:block/polished_blackstone",
+    "east": "minecraft:block/polished_blackstone",
+    "west": "minecraft:block/polished_blackstone"
   }
 }

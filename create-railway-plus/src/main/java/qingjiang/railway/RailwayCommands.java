@@ -863,7 +863,7 @@ public final class RailwayCommands {
         String url = StringArgumentType.getString(context, "url").trim();
         ServerLevel level = (ServerLevel) player.level();
         if (!(level.getBlockEntity(pos) instanceof RailwayTvBlockEntity tv)) {
-            reply(player, "该位置不是世界内电视", ChatFormatting.RED);
+            reply(player, "该位置不是电视", ChatFormatting.RED);
             return 0;
         }
         int count = UrlConfigService.applyToGroup(level, pos, url.trim(), false);

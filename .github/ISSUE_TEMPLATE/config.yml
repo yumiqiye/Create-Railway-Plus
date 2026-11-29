@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用说明与常见问题
+    url: https://github.com/yumiqiye/Create-Railway-Plus/blob/main/README.md
+    about: 提交 issue 前先查阅 README 与 FAQ，确认不是使用方式或配置问题。
+  - name: 附属手册（部署 / 命令 / 工程结构）
+    url: https://github.com/yumiqiye/Create-Railway-Plus/blob/main/README-%E9%93%81%E8%B7%AF%E7%A5%A8%E5%8A%A1%E9%99%84%E5%B1%9E.md
+    about: 部署运维、命令口径与工程结构说明。

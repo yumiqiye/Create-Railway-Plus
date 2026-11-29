@@ -1,0 +1,92 @@
+name: ✨ Feature Request
+description: 提出新功能或改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## ✨ 感谢提出建议！
+
+        欢迎为模组出谋划策。请尽量说清**要解决什么问题**、**希望做成什么样**，便于评估可行性与优先级。
+        带 <code>*</code> 的为必填项。
+
+        ---
+
+  - type: markdown
+    attributes:
+      value: |
+        ### 📋 建议信息
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及模块 *
+      options:
+        - 购票 / 售票机 / 网页购票
+        - 车票 / 证件 / 报销凭证
+        - 检票闸机 / 进出站校验
+        - 地铁票卡 / 储值卡
+        - 调度台 / 车次与站台分配
+        - 引导屏 / 电视 / 车载走字屏
+        - 网页后台 / 管理界面
+        - 兼容模组（Create / CRN / Simurail）
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 当前痛点 / 背景 *
+      description: 现在遇到什么不便、缺少什么能力？最好结合真实使用场景描述。
+      placeholder: 例如：地铁储值卡余额只能在游戏内查看，后台无法统计某张卡的累计消费……
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的功能 *
+      description: 你希望新增或改进成什么样？描述期望的交互、界面或结果。
+      placeholder: 例如：后台地铁票卡页面增加消费流水与余额统计，支持按卡号检索……
+    validations:
+      required: true
+
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 适用场景
+      description: 这个功能主要在什么玩法 / 线路 / 场景下使用？面向高铁还是地铁？
+
+  - type: textarea
+    id: implementation
+    attributes:
+      label: 实现思路（可选）
+      description: 如果你已有设想的做法、参考模组或交互形式，可以写在这里。
+
+  - type: checkboxes
+    id: priority
+    attributes:
+      label: 你认为的紧迫程度
+      options:
+        - label: 日常运营经常用到
+        - label: 提升体验但不阻塞使用
+        - label: 锦上添花 / 长期规划
+
+  - type: markdown
+    attributes:
+      value: |
+        ---
+
+        ### ✅ 提交前确认
+
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: 请确认以下事项
+      options:
+        - label: 我已经搜索过现有 issues，没有重复的建议
+          required: true
+        - label: 该建议与模组现有功能不冲突，或已说明如何取舍
+          required: true
