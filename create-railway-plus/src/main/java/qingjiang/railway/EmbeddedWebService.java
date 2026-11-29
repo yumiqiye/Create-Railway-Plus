@@ -46,6 +46,8 @@ public final class EmbeddedWebService {
 
     private static volatile ServiceStatus status = ServiceStatus.OK;
     private static volatile String lastError = "";
+    /** 探测成功后解析到的 Node 可执行命令（绝对路径或 PATH 命令名）。 */
+    private static volatile String resolvedNode;
     /** 已收到故障提示的玩家，避免每轮重复刷屏。 */
     private static final Set<UUID> notified = ConcurrentHashMap.newKeySet();
 
@@ -58,18 +60,21 @@ public final class EmbeddedWebService {
     public static synchronized void startIfEnabled() {
         if (started) return;
         notified.clear();
+        resolvedNode = null;
         if (!RailwayConfig.embedWeb()) {
             status = ServiceStatus.NOT_EMBEDDED;
             return;
         }
         try {
-            if (!detectNode()) {
+            String node = resolveNode();
+            if (node == null) {
                 status = ServiceStatus.NODE_MISSING;
-                lastError = "未检测到 Node.js，已在浏览器打开官网；请安装 LTS 版本后重启游戏";
+                lastError = "未检测到 Node.js（若已安装，请完全关闭并重启启动器/游戏后再试）；已在浏览器打开官网，请安装 LTS 版本";
                 openBrowser(NODE_SITE);
                 RailwayAddon.LOGGER.error("[railway-plus] {}", lastError);
                 return;
             }
+            resolvedNode = node;
 
             Path root = FMLPaths.CONFIGDIR.get().resolve("railway_plus/web");
             Path embedded = root.resolve("embedded");
@@ -108,24 +113,81 @@ public final class EmbeddedWebService {
         }
     }
 
-    /** 检测本机 Node 是否可用：执行 node --version，2 秒内退出码 0 视为可用。 */
-    private static boolean detectNode() {
-        String cmd = RailwayConfig.nodeCommand();
+    /** 探测结果：是否可用、实际命令、版本/失败原因。 */
+    private record Probe(boolean ok, String command, String detail) {}
+
+    /**
+     * 解析可用的 Node 命令：先按配置命令（PATH）探测，再回退常见安装目录的绝对路径。
+     * 游戏/启动器在安装 Node 前启动时，进程环境块 PATH 可能未刷新，绝对路径兜底可解决。
+     * @return 可用命令；全部失败返回 null，并把每个候选的失败原因写入错误日志。
+     */
+    private static String resolveNode() {
+        List<String> diagnostics = new java.util.ArrayList<>();
+        for (String candidate : candidateNodeCommands()) {
+            Probe probe = probeNode(candidate);
+            if (probe.ok()) {
+                RailwayAddon.LOGGER.info("[railway-plus] 检测到 Node：{}（{}）", probe.command(), probe.detail());
+                return probe.command();
+            }
+            diagnostics.add(candidate + " -> " + probe.detail());
+        }
+        for (String d : diagnostics) {
+            RailwayAddon.LOGGER.error("[railway-plus] Node 候选探测失败：{}", d);
+        }
+        return null;
+    }
+
+    /** 收集待探测的 Node 命令：配置命令优先，其次常见安装目录与 nvm 版本目录。 */
+    private static List<String> candidateNodeCommands() {
+        List<String> commands = new java.util.ArrayList<>();
+        commands.add(RailwayConfig.nodeCommand());
+        if (System.getProperty("os.name", "").toLowerCase().startsWith("windows")) {
+            String[] envVars = {"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"};
+            for (String env : envVars) {
+                String base = System.getenv(env);
+                if (base == null || base.isBlank()) continue;
+                Path exe = Path.of(base, "nodejs", "node.exe");
+                if (Files.isRegularFile(exe)) commands.add(exe.toString());
+            }
+            String appData = System.getenv("APPDATA");
+            if (appData != null) {
+                Path nvmRoot = Path.of(appData, "nvm");
+                if (Files.isDirectory(nvmRoot)) {
+                    try (var dirs = Files.newDirectoryStream(nvmRoot)) {
+                        for (Path dir : dirs) {
+                            Path exe = dir.resolve("node.exe");
+                            if (Files.isRegularFile(exe)) commands.add(exe.toString());
+                        }
+                    } catch (IOException ignored) {
+                        // 忽略遍历异常，继续其他候选。
+                    }
+                }
+            }
+        }
+        return commands.stream().distinct().toList();
+    }
+
+    /** 执行 `<command> --version`，2 秒内退出码 0 且输出版本号即视为可用。 */
+    private static Probe probeNode(String command) {
         Process p = null;
         try {
-            ProcessBuilder pb = new ProcessBuilder(cmd, "--version");
+            ProcessBuilder pb = new ProcessBuilder(command, "--version");
             pb.redirectErrorStream(true);
             p = pb.start();
-            byte[] out = p.getInputStream().readAllBytes();
-            if (!p.waitFor(2, TimeUnit.SECONDS)) {
+            boolean finished = p.waitFor(2, TimeUnit.SECONDS);
+            if (!finished) {
                 p.destroyForcibly();
-                return false;
+                return new Probe(false, command, "超时（2 秒未退出）");
             }
-            String version = new String(out, StandardCharsets.UTF_8);
-            return p.exitValue() == 0 && version.matches(".*v?\\d+\\.\\d+.*");
+            byte[] out = p.getInputStream().readAllBytes();
+            String version = new String(out, StandardCharsets.UTF_8).trim();
+            int code = p.exitValue();
+            if (code == 0 && version.matches(".*v?\\d+\\.\\d+.*")) {
+                return new Probe(true, command, version);
+            }
+            return new Probe(false, command, "退出码 " + code + "，输出：" + version);
         } catch (Throwable t) {
-            RailwayAddon.LOGGER.warn("[railway-plus] Node 检测异常：{}", t.toString());
-            return false;
+            return new Probe(false, command, String.valueOf(t.getMessage()));
         } finally {
             if (p != null && p.isAlive()) p.destroyForcibly();
         }
@@ -174,6 +236,7 @@ public final class EmbeddedWebService {
         destroy(ticketProcess);
         ticketProcess = null;
         started = false;
+        resolvedNode = null;
     }
 
     private static void extractBundle(Path embedded) throws IOException {
@@ -224,10 +287,12 @@ public final class EmbeddedWebService {
         Path scriptPath = embedded.resolve(script);
         if (!Files.isRegularFile(scriptPath)) throw new IOException("内嵌脚本不存在：" + script);
 
-        ProcessBuilder builder = new ProcessBuilder(RailwayConfig.nodeCommand(), scriptPath.toAbsolutePath().toString());
+        String nodeCmd = resolvedNode != null ? resolvedNode : RailwayConfig.nodeCommand();
+        ProcessBuilder builder = new ProcessBuilder(nodeCmd, scriptPath.toAbsolutePath().toString());
         builder.directory(embedded.toFile());
         builder.inheritIO();
         builder.environment().putAll(env);
+        applyNodePath(builder.environment());
         return builder.start();
     }
 
@@ -277,6 +342,7 @@ public final class EmbeddedWebService {
         builder.inheritIO();
         builder.environment().put("npm_config_audit", "false");
         builder.environment().put("npm_config_fund", "false");
+        applyNodePath(builder.environment());
         Process process = builder.start();
         int exitCode = process.waitFor();
         if (exitCode != 0) throw new IOException("npm 命令失败，退出码 " + exitCode + "：" + String.join(" ", args));
@@ -285,12 +351,28 @@ public final class EmbeddedWebService {
     private static String npmCommand() {
         boolean windows = System.getProperty("os.name", "").toLowerCase().startsWith("windows");
         String npm = windows ? "npm.cmd" : "npm";
-        String nodeCommand = RailwayConfig.nodeCommand();
-        if (!nodeCommand.equals("node") && !nodeCommand.equals("node.exe")) {
-            Path sibling = Path.of(nodeCommand).resolveSibling(windows ? "npm.cmd" : "npm");
+        String nodeCommand = resolvedNode != null ? resolvedNode : RailwayConfig.nodeCommand();
+        Path nodePath = Path.of(nodeCommand);
+        if (nodePath.isAbsolute() || (!nodeCommand.equals("node") && !nodeCommand.equals("node.exe"))) {
+            Path sibling = nodePath.resolveSibling(windows ? "npm.cmd" : "npm");
             if (Files.exists(sibling)) npm = sibling.toString();
         }
         return npm;
+    }
+
+    /** 把 Node 所在目录补到子进程 PATH 前，避免父进程 PATH 未刷新导致 npm/node 互相找不到。 */
+    private static void applyNodePath(Map<String, String> env) {
+        if (resolvedNode == null) return;
+        Path nodeExe = Path.of(resolvedNode);
+        if (!Files.isRegularFile(nodeExe)) return;
+        Path parent = nodeExe.getParent();
+        if (parent == null) return;
+        String dir = parent.toAbsolutePath().toString();
+        boolean windows = System.getProperty("os.name", "").toLowerCase().startsWith("windows");
+        String key = windows ? "Path" : "PATH";
+        String sep = windows ? ";" : ":";
+        String old = env.get(key);
+        env.put(key, old == null || old.isBlank() ? dir : dir + sep + old);
     }
 
     private static void destroy(Process process) {
