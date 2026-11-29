@@ -31,7 +31,7 @@ cd create-railway-plus
 - Gradle 插件：阿里云 `gradle-plugin`
 - 后台 npm：`web/admin/.npmrc` 已指向 `registry.npmmirror.com`
 
-产物：`build\libs\CreateRailwayPlus-1.21.1-<版本>.jar`（当前 1.0.20）。
+产物：`build\libs\CreateRailwayPlus-1.21.1-<版本>.jar`（当前 1.1.0）。
 每次执行 `build` 会自动调整版本号并写回 `gradle.properties`：稳定版补丁号 +1；`BETA.1` → `BETA.2` → `BETA.3` → `BETA.4` → `BETA.5`，到 `BETA.5` 后再构建自动回到下一稳定补丁号。需要临时关闭时加 `-PnoVersionBump`。
 放进 `mods` 即可运行；客户端想用内嵌网页，再放 MCEF（NeoForge 1.21.1，2.1.x）。
 
