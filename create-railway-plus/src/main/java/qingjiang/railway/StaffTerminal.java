@@ -5,7 +5,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.SimpleMenuProvider;
 import qingjiang.railway.menu.StaffTerminalMenu;
 
-/** 人工终端入口：电脑、人工检票共用。 */
+/** 人工终端入口：电脑、手持终端共用。 */
 public final class StaffTerminal {
     private StaffTerminal() {}
 
@@ -15,7 +15,7 @@ public final class StaffTerminal {
 
     public static void open(ServerPlayer player, int mode, String url) {
         String title = switch (mode) {
-            case 2 -> "人工检票机";
+            case 2 -> "手持终端";
             case 3 -> "车载调度屏";
             case 4 -> "手持平板 · 铁路网页";
             case 5 -> "世界电视 · 网页";

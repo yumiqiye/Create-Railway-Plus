@@ -21,6 +21,9 @@ import {
   ShoppingCartOutlined,
   BellOutlined,
   BarChartOutlined,
+  MessageOutlined,
+  RocketOutlined,
+  CarOutlined,
 } from '@vicons/antd';
 import { renderIcon } from '@/utils/index';
 
@@ -29,6 +32,21 @@ import { renderIcon } from '@/utils/index';
  * 顺序：总览 → 城市 → 车站 → 车次 → 车票 → 售票窗口 → 补票 → 检票 → 订单 → 发票 → 系统设置 → 日志 → 关于
  */
 const routes: Array<RouteRecordRaw> = [
+  {
+    path: '/wizard',
+    name: 'WizardRoot',
+    redirect: '/wizard/index',
+    component: Layout,
+    meta: { title: '配置向导', icon: renderIcon(RocketOutlined), sort: 0.5, permissions: ['ticket_wizard'] },
+    children: [
+      {
+        path: 'index',
+        name: 'ticket_wizard',
+        meta: { title: '配置向导' },
+        component: () => import('@/views/ticket/wizard/index.vue'),
+      },
+    ],
+  },
   {
     path: '/overview',
     name: 'OverviewRoot',
@@ -86,6 +104,21 @@ const routes: Array<RouteRecordRaw> = [
         name: 'ticket_stations',
         meta: { title: '车站管理' },
         component: () => import('@/views/ticket/stations/index.vue'),
+      },
+    ],
+  },
+  {
+    path: '/vehicles',
+    name: 'VehiclesRoot',
+    redirect: '/vehicles/index',
+    component: Layout,
+    meta: { title: '车辆配置', icon: renderIcon(CarOutlined), sort: 3.5, permissions: ['ticket_vehicles'] },
+    children: [
+      {
+        path: 'index',
+        name: 'ticket_vehicles',
+        meta: { title: '车辆配置' },
+        component: () => import('@/views/ticket/vehicles/index.vue'),
       },
     ],
   },
@@ -251,6 +284,36 @@ const routes: Array<RouteRecordRaw> = [
         name: 'ticket_alerts',
         meta: { title: '告警中心' },
         component: () => import('@/views/ticket/alerts/index.vue'),
+      },
+    ],
+  },
+  {
+    path: '/chat',
+    name: 'ChatRoot',
+    redirect: '/chat/index',
+    component: Layout,
+    meta: { title: '客服会话', icon: renderIcon(MessageOutlined), sort: 8.6, permissions: ['ticket_chat'] },
+    children: [
+      {
+        path: 'index',
+        name: 'ticket_chat',
+        meta: { title: '客服会话' },
+        component: () => import('@/views/ticket/chat/index.vue'),
+      },
+    ],
+  },
+  {
+    path: '/dispatch',
+    name: 'DispatchRoot',
+    redirect: '/dispatch/index',
+    component: Layout,
+    meta: { title: '调度台', icon: renderIcon(ApartmentOutlined), sort: 8.7, permissions: ['ticket_dispatch'] },
+    children: [
+      {
+        path: 'index',
+        name: 'ticket_dispatch',
+        meta: { title: '调度台', frameSrc: '/dispatch/' },
+        component: () => import('@/views/iframe/index.vue'),
       },
     ],
   },

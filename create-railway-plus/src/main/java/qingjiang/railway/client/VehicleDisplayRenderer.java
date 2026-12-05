@@ -15,6 +15,8 @@ import qingjiang.railway.ModBlocks;
 import qingjiang.railway.block.VehicleDisplayBlock;
 import qingjiang.railway.block.VehicleDisplayBlockEntity;
 
+import java.util.List;
+
 /**
  * 车载走字屏渲染：在方块朝向外表面绘制两行文字——
  * 上行 线路 → 终到站，下行 下一站 · 预计到达时刻。
@@ -64,16 +66,46 @@ public final class VehicleDisplayRenderer implements BlockEntityRenderer<Vehicle
         if (!top.isEmpty()) {
             Component topComponent = Component.literal(top);
             int width = font.width(topComponent);
-            font.drawInBatch(topComponent, -width / 2.0F, -8.0F,
+            font.drawInBatch(topComponent, -width / 2.0F, -12.0F,
                     0xFFFFFFFF, false, matrix, buffers, Font.DisplayMode.NORMAL, 0, packedLight);
         }
         if (bottom.length() > 0) {
             Component bottomComponent = Component.literal(bottom.toString());
             int width = font.width(bottomComponent);
-            font.drawInBatch(bottomComponent, -width / 2.0F, 4.0F,
+            font.drawInBatch(bottomComponent, -width / 2.0F, 0.0F,
                     0xFFFFE055, false, matrix, buffers, Font.DisplayMode.NORMAL, 0, packedLight);
         }
+        drawRoute(font, matrix, buffers, packedLight, display.stops(), display.nextIndex());
         poseStack.popPose();
+    }
+
+    /** 第三行：经停站序列（线路图），当前下一站黄色高亮，其余浅灰，站名超 4 字截断。 */
+    private void drawRoute(Font font, Matrix4f matrix,
+                           net.minecraft.client.renderer.MultiBufferSource buffers,
+                           int packedLight, List<String> stops, int currentIndex) {
+        if (stops == null || stops.isEmpty()) return;
+        List<String> names = stops.stream().map(s -> s == null ? "" : (s.length() > 4 ? s.substring(0, 4) : s)).toList();
+        Component sep = Component.literal("·");
+        int sepWidth = font.width(sep);
+        int total = 0;
+        for (int i = 0; i < names.size(); i += 1) {
+            if (i > 0) total += sepWidth;
+            total += font.width(Component.literal(names.get(i)));
+        }
+        float x = -total / 2.0F;
+        final float y = 10.0F;
+        for (int i = 0; i < names.size(); i += 1) {
+            if (i > 0) {
+                font.drawInBatch(sep, x, y, 0xFF6B7785, false, matrix, buffers,
+                        Font.DisplayMode.NORMAL, 0, packedLight);
+                x += sepWidth;
+            }
+            Component c = Component.literal(names.get(i));
+            int color = i == currentIndex ? 0xFFFFE055 : 0xFFB7C2CC;
+            font.drawInBatch(c, x, y, color, false, matrix, buffers,
+                    Font.DisplayMode.NORMAL, 0, packedLight);
+            x += font.width(c);
+        }
     }
 
     /** 把水平朝向换算成绕 Y 轴的偏航角，与方块模型朝向一致。 */

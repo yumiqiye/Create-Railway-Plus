@@ -23,7 +23,11 @@ const S = {
   failCount: 0,
   timer: null,
   form: {},
-  logs: []
+  logs: [],
+  events: [],
+  eventFilter: 'all',
+  trips: [],
+  rolling: []
 };
 
 const view = { cx: 0, cz: 0, scale: 2, ready: false };
@@ -100,7 +104,7 @@ function isEditing() {
 /* ---------------- 轮询 ---------------- */
 async function poll() {
   try {
-    const res = await fetch('/api/state?_=' + Date.now(), { cache: 'no-store' });
+    const res = await fetch('api/state?_=' + Date.now(), { cache: 'no-store' });
     const data = await res.json();
     applyState(data);
     S.failCount = 0;
@@ -151,6 +155,9 @@ function applyState(data) {
   S.groups = data.stationGroups || [];
   S.signals = data.signals || [];
   S.logs = data.logs || [];
+  S.events = data.events || [];
+  S.trips = data.trips || [];
+  S.rolling = data.rolling || [];
 
   if (!view.ready && S.trains.length) fitView();
   syncDims(meta);
@@ -187,7 +194,7 @@ function syncDims(meta) {
 
 async function loadTracks(dim, autoFit) {
   try {
-    const res = await fetch('/api/tracks?dim=' + encodeURIComponent(dim), { cache: 'no-store' });
+    const res = await fetch('api/tracks?dim=' + encodeURIComponent(dim), { cache: 'no-store' });
     const data = await res.json();
     // 若期间维度已被切走，丢弃这次结果，避免覆盖
     if (S.dim !== dim) return;
@@ -219,7 +226,7 @@ function applyTheme(theme, save) {
   document.documentElement.setAttribute('data-theme', S.theme);
   $('#themeBtn').textContent = S.theme === 'dark' ? '☀ 浅色' : '☾ 深色';
   localStorage.setItem('pyrail_theme', S.theme);
-  if (save) postJSON('/api/config', { theme: S.theme }).then(() => { S.themeLocked = true; setTimeout(() => S.themeLocked = false, 3000); }).catch(() => {});
+  if (save) postJSON('api/config', { theme: S.theme }).then(() => { S.themeLocked = true; setTimeout(() => S.themeLocked = false, 3000); }).catch(() => {});
 }
 
 async function postJSON(url, body) {
@@ -570,6 +577,7 @@ function renderTrains() {
         <select class="stsel" data-train="${esc(t.id)}">${platOpts || '<option value="">无站台</option>'}</select>
         <button class="mini primary" data-act="dest" data-train="${esc(t.id)}">改派下一站</button>
         ${t.manualLocked ? `<button class="mini" data-act="release" data-train="${esc(t.id)}">交还自动</button>` : ''}
+        <button class="mini danger" data-act="stop" data-train="${esc(t.id)}">紧急停车</button>
       </div>
       <div class="actions">
         <input type="time" step="1" class="tin" data-train="${esc(t.id)}" value="${esc(form.time || t.plannedTime || '')}">
@@ -696,12 +704,52 @@ function renderConfig() {
 /* ---------------- 面板：日志 ---------------- */
 function renderLogs() {
   const box = $('#panel-logs');
-  const logs = (S.logs || []).slice().reverse();
-  if (!logs.length) {
-    box.innerHTML = '<div class="empty">暂无调度记录<br><small>强制信号机、改派列车、修改设置都会记录在这里</small></div>';
-    return;
+  const events = (S.events && S.events.length
+    ? S.events
+    : (S.logs || []).map(l => ({ time: l.time, text: l.text, kind: 'auto' }))).slice().reverse();
+  const filter = S.eventFilter || 'all';
+  const filtered = filter === 'all' ? events : events.filter(e => e.kind === filter);
+  const counts = {
+    all: events.length,
+    manual: events.filter(e => e.kind === 'manual').length,
+    auto: events.filter(e => e.kind === 'auto').length,
+    alert: events.filter(e => e.kind === 'alert').length
+  };
+  const labels = { all: '全部', manual: '人工', auto: '自动', alert: '告警' };
+  let html = '<div class="evfilters">' +
+    ['all', 'manual', 'auto', 'alert'].map(k =>
+      `<button class="chip ${S.eventFilter === k ? 'on' : ''}" data-evfilter="${k}">${labels[k]} ${counts[k]}</button>`
+    ).join('') + '</div>';
+  if (!filtered.length) {
+    html += '<div class="empty">暂无调度记录<br><small>强制信号机、改派列车、修改设置都会记录在这里</small></div>';
+  } else {
+    html += filtered.map(e =>
+      `<div class="logline ev-${e.kind || 'auto'}"><span class="t">${esc(e.time || '')}</span><span>${esc(e.text || '')}</span></div>`
+    ).join('');
   }
-  box.innerHTML = logs.map(l => `<div class="logline"><span class="t">${esc(l.time || '')}</span><span>${esc(l.text || '')}</span></div>`).join('');
+  box.innerHTML = html;
+}
+
+function renderLedger() {
+  const box = $('#panel-ledger');
+  let html = '<div class="ledger-block"><h3>车次早晚点</h3>';
+  if (!S.trips.length) {
+    html += '<div class="empty">暂无车次行程记录</div>';
+  } else {
+    html += '<table class="ledger-table"><thead><tr><th>车次</th><th>计划发</th><th>计划到</th><th>实际发</th><th>实际到</th><th>早晚点</th></tr></thead><tbody>' +
+      S.trips.map(t => `<tr><td>${esc(t.trainNo)}</td><td>${esc(t.plannedDep)}</td><td>${esc(t.plannedArr)}</td><td>${esc(t.actualDep)}</td><td>${esc(t.actualArr)}</td><td>${esc(t.delayText)}</td></tr>`).join('') +
+      '</tbody></table>';
+  }
+  html += '</div><div class="ledger-block"><h3>车底周转</h3>';
+  if (!S.rolling.length) {
+    html += '<div class="empty">暂无车底担当记录</div>';
+  } else {
+    html += '<table class="ledger-table"><thead><tr><th>车底</th><th>车次</th><th>区间</th><th>担当</th><th>回池</th><th>时长(分)</th><th>状态</th></tr></thead><tbody>' +
+      S.rolling.map(l => `<tr><td>${esc(l.trainName)}</td><td>${esc(l.trainNo)}</td><td>${esc(l.from + '→' + l.to)}</td><td>${esc(l.assignedAt)}</td><td>${esc(l.releasedAt)}</td><td>${l.durationMin}</td><td>${l.active ? '担当中' : '已回池'}</td></tr>`).join('') +
+      '</tbody></table>';
+  }
+  html += '</div>';
+  box.innerHTML = html;
 }
 
 /* ---------------- 交互 ---------------- */
@@ -721,6 +769,7 @@ function switchTab(tab) {
   if (tab === 'signals') renderSignals();
   if (tab === 'timetable') renderTimetable();
   if (tab === 'config') renderConfig();
+  if (tab === 'ledger') renderLedger();
   if (tab === 'logs') renderLogs();
 }
 
@@ -759,6 +808,13 @@ function bind() {
   $('#themeBtn').addEventListener('click', () => applyTheme(S.theme === 'dark' ? 'light' : 'dark', true));
   $('#fitBtn').addEventListener('click', () => { fitView(); toast('已缩放到全网', true); });
   $('#dimSelect').addEventListener('change', e => { S.dim = e.target.value; loadTracks(S.dim, true); });
+
+  $('#panel-logs').addEventListener('click', e => {
+    const btn = e.target.closest('[data-evfilter]');
+    if (!btn) return;
+    S.eventFilter = btn.dataset.evfilter;
+    renderLogs();
+  });
 
   $('#panel-trains').addEventListener('change', e => {
     const grp = e.target.closest('.grpsel');
@@ -799,10 +855,14 @@ function bind() {
       const sel = $('#panel-trains .stsel[data-train="' + trainId.replace(/"/g, '\\"') + '"]');
       const stationId = sel && sel.value;
       if (!stationId) return toast('请先选择车站与站台', false);
-      action('/api/destination', { trainId, stationId, stationName: platformName(stationId) }, '已改派目的地');
+      action('api/destination', { trainId, stationId, stationName: platformName(stationId) }, '已改派目的地');
     }
     if (btn.dataset.act === 'release') {
-      action('/api/release', { trainId }, '已交还自动调度');
+      action('api/release', { trainId }, '已交还自动调度');
+    }
+    if (btn.dataset.act === 'stop') {
+      if (!confirm('确认对该列车执行紧急停车？将取消行车路径并滑行制动至停车，停车后处于人工接管。')) return;
+      action('api/emergencyStop', { trainId }, '已触发紧急停车');
     }
     if (btn.dataset.act === 'tt') {
       const input = $('#panel-trains .tin[data-train="' + trainId.replace(/"/g, '\\"') + '"]');
@@ -810,7 +870,7 @@ function bind() {
       if (!time) return toast('请先填写计划时刻', false);
       const stationId = train.nextStationId || (S.form[trainId] && S.form[trainId].station);
       if (!stationId) return toast('该列车当前没有下一站', false);
-      action('/api/timetable', { trainId, stationId, time }, '时刻表已写入');
+      action('api/timetable', { trainId, stationId, time }, '时刻表已写入');
     }
   });
 
@@ -821,7 +881,7 @@ function bind() {
         const ids = S.signals.filter(s => s.dimension === S.dim && sigForceRed(s)).map(s => s.id);
         if (!ids.length) return toast('本维度没有强制红灯的信号机', true);
         ids.forEach(id => setSignalOverride(id, false));
-        ids.reduce((p, id) => p.then(() => postJSON('/api/signal', { id, mode: 'green' })), Promise.resolve())
+        ids.reduce((p, id) => p.then(() => postJSON('api/signal', { id, mode: 'green' })), Promise.resolve())
           .then(() => { toast('已恢复自动', true); setTimeout(poll, 300); });
         return;
       }
@@ -829,7 +889,7 @@ function bind() {
       const mode = btn.dataset.act === 'sigred' ? 'red' : 'green';
       S.selectedSignal = id;
       setSignalOverride(id, mode === 'red');   // 先本地变灯，不等下一次轮询
-      action('/api/signal', { id, mode }, mode === 'red' ? '已强制红灯' : '已恢复自动')
+      action('api/signal', { id, mode }, mode === 'red' ? '已强制红灯' : '已恢复自动')
         .then(r => { if (!r || !r.ok) clearSignalOverride(id); });
       return;
     }
@@ -860,7 +920,7 @@ function bind() {
       const time = id === 'ttSave' ? ($('#ttTime') && $('#ttTime').value) : '';
       if (!trainId || !stationId) return toast('请选择列车与车站站台', false);
       if (id === 'ttSave' && !time) return toast('请填写计划时刻', false);
-      action('/api/timetable', { trainId, stationId, time }, id === 'ttSave' ? '时刻表已写入' : '该点已删除');
+      action('api/timetable', { trainId, stationId, time }, id === 'ttSave' ? '时刻表已写入' : '该点已删除');
     }
   });
 
@@ -878,7 +938,7 @@ function bind() {
       S.refreshMs = refreshMs;
       S.refreshLocked = true;
       setTimeout(() => S.refreshLocked = false, 5000);
-      action('/api/config', { refreshMs, buildIntervalTicks, assignLeadMin, theme: S.theme }, '设置已保存').then(() => schedule());
+      action('api/config', { refreshMs, buildIntervalTicks, assignLeadMin, theme: S.theme }, '设置已保存').then(() => schedule());
     }
     if (e.target.id === 'cfgTheme') applyTheme(S.theme === 'dark' ? 'light' : 'dark', true);
   });

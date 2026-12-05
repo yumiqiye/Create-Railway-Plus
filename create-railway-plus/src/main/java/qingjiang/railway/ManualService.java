@@ -12,7 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 人工终端（电脑/人工检票机）的业务逻辑。 */
+/** 人工终端（电脑/手持终端）的业务逻辑。 */
 public final class ManualService {
     private ManualService() {}
 

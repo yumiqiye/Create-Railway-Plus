@@ -98,6 +98,22 @@
             <template #suffix>绿宝石</template>
           </n-input-number>
         </n-form-item>
+        <n-form-item label="席别票价倍率">
+          <div class="mult-row">
+            <div v-for="opt in multiplierOptions" :key="opt.value" class="mult-item">
+              <span>{{ opt.label }}</span>
+              <n-input-number
+                v-model:value="form.seatMultipliers![opt.value]"
+                :min="0.5"
+                :max="5"
+                :step="0.1"
+                :precision="2"
+                style="width: 110px"
+              />
+            </div>
+          </div>
+          <span class="hint">基础票价按席别乘倍率，范围 0.5–5</span>
+        </n-form-item>
         <n-form-item label="高速/普速速度">
           <n-input-number v-model:value="form.highspeedSpeedKmh" :min="1" :max="300" :precision="0" style="width: 160px">
             <template #suffix>km/h</template>
@@ -390,6 +406,24 @@
     { label: '金锭（gold_ingot）', value: 'gold_ingot' },
     { label: '铁锭（iron_ingot）', value: 'iron_ingot' },
   ];
+  const multiplierOptions = [
+    { label: '商务座', value: '商务座' },
+    { label: '一等座', value: '一等座' },
+    { label: '二等座', value: '二等座' },
+    { label: '无座', value: '无座' },
+    { label: '硬座', value: '硬座' },
+    { label: '硬卧', value: '硬卧' },
+    { label: '软卧', value: '软卧' },
+  ];
+  const defaultMultipliers = (): Record<string, number> => ({
+    商务座: 2,
+    一等座: 1.5,
+    二等座: 1,
+    无座: 1,
+    硬座: 1,
+    硬卧: 1,
+    软卧: 1,
+  });
 
   const form = reactive<SettingsItem>({
     siteName: '清江铁路12306',
@@ -429,6 +463,7 @@
     metroSpeedKmh: 30,
     defaultDwellMin: 2,
     railwayAdminToken: 'qingjiang-railway-mod',
+    seatMultipliers: { 商务座: 2, 一等座: 1.5, 二等座: 1, 无座: 1, 硬座: 1, 硬卧: 1, 软卧: 1 },
     ads: [],
   });
 
@@ -459,6 +494,7 @@
     try {
       const data = (await getSettings()) as SettingsItem;
       Object.assign(form, data);
+      form.seatMultipliers = { ...defaultMultipliers(), ...(data.seatMultipliers || {}) };
       rulesToRows(data.refundRules || []);
       changeFeePercent.value = Number(((data.changeFeeRate || 0) * 100).toFixed(2));
       childPercent.value = Number(((data.childDiscount || 0.5) * 100).toFixed(0));
@@ -501,9 +537,16 @@
           .map((r) => ({ hoursBefore: Number(r.hoursBefore), feeRate: Number(r.percent) / 100 })),
         changeFeeRate: Number(changeFeePercent.value) / 100,
         childDiscount: Number(childPercent.value) / 100,
+        seatMultipliers: Object.fromEntries(
+          multiplierOptions.map((opt) => [
+            opt.value,
+            Math.min(5, Math.max(0.5, Number(form.seatMultipliers?.[opt.value]) || 1)),
+          ])
+        ),
       };
       const data = (await updateSettings(payload)) as SettingsItem;
       Object.assign(form, data);
+      form.seatMultipliers = { ...defaultMultipliers(), ...(data.seatMultipliers || {}) };
       rulesToRows(data.refundRules || []);
       changeFeePercent.value = Number(((data.changeFeeRate || 0) * 100).toFixed(2));
       childPercent.value = Number(((data.childDiscount || 0.5) * 100).toFixed(0));
@@ -709,6 +752,18 @@
 </script>
 
 <style lang="less" scoped>
+  .mult-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px 22px;
+  }
+  .mult-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: #555;
+  }
   .hint {
     margin-left: 8px;
     color: #9aa3b2;

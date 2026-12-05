@@ -6,7 +6,7 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.ItemStack;
 
-/** 人工终端：电脑方块、人工检票机共用；mode 0=电脑 2=检票。 */
+/** 人工终端：电脑方块、手持终端共用；mode 0=电脑 2=手持终端。 */
 public class StaffTerminalMenu extends AbstractContainerMenu {
     private final int mode;
 

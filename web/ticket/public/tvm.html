@@ -61,6 +61,21 @@
   .pax-row { display:grid; grid-template-columns:1fr 1.35fr 80px 1.1fr 32px; gap:8px; margin-bottom:8px; align-items:center; }
   .pax-row input, .pax-row select { height:34px; font-size:14px; padding:0 8px; }
   .pax-del { height:30px; width:30px; border:none; border-radius:6px; background:#fdecec; color:#b23; cursor:pointer; font-size:18px; line-height:1; }
+  /* #139 卧铺铺位选座图 */
+  .seat-map-wrap { margin:4px 0 12px; }
+  .seat-map-head { font-size:13px; color:var(--muted); margin-bottom:8px; display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  .seat-map-legend { display:flex; gap:12px; font-size:12px; color:var(--muted); }
+  .legend-dot { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:4px; vertical-align:-1px; }
+  .dot-free { background:#e7f7ee; border:1px solid #9fdcc0; }
+  .dot-picked { background:var(--blue2); border:1px solid var(--blue2); }
+  .seat-car { border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:10px; }
+  .seat-car-title { font-size:13px; font-weight:700; color:var(--blue); margin-bottom:8px; }
+  .seat-row { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+  .seat-row-no { width:46px; font-size:12px; color:var(--muted); flex:none; }
+  .seat-berths { display:flex; gap:8px; flex-wrap:wrap; }
+  .berth { min-width:66px; height:34px; border:1px solid #9fdcc0; background:#e7f7ee; border-radius:8px; font-size:13px; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:4px; color:var(--ink); }
+  .berth.picked { background:var(--blue2); border-color:var(--blue2); color:#fff; }
+  .berth .b-no { font-size:11px; opacity:.85; }
   .orderbox { background:#f6f9fe; border:1px dashed #b8cdea; border-radius:10px; padding:14px; margin:12px 0; font-size:14px; line-height:1.9; }
   .orderbox b { color:var(--blue); font-size:17px; letter-spacing:1px; }
   .order-item { background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:10px; line-height:1.8; }
@@ -79,6 +94,20 @@
     .pax-row { grid-template-columns:1fr 1fr; }
     .pax-row .pax-del { width:100%; }
   }
+  /* #136 智能客服挂件 */
+  .chat-fab { position:fixed; right:22px; bottom:22px; z-index:30; width:54px; height:54px; border-radius:50%; border:none; background:var(--blue2); color:#fff; font-size:24px; cursor:pointer; box-shadow:0 6px 18px #123a6b33; }
+  .chat-panel { position:fixed; right:22px; bottom:86px; z-index:30; width:min(330px, calc(100vw - 40px)); background:#fff; border-radius:14px; box-shadow:0 14px 40px #0003; display:none; flex-direction:column; overflow:hidden; }
+  .chat-panel.show { display:flex; }
+  .chat-head { background:linear-gradient(135deg,var(--blue),#1a4f92); color:#fff; padding:12px 16px; font-weight:700; display:flex; align-items:center; }
+  .chat-head .close { margin-left:auto; background:none; border:none; color:#fff; cursor:pointer; font-size:18px; }
+  .chat-body { height:260px; overflow-y:auto; padding:12px 14px; display:flex; flex-direction:column; gap:8px; background:#f5f8fc; }
+  .chat-msg { max-width:82%; padding:8px 11px; border-radius:10px; font-size:14px; line-height:1.6; white-space:pre-wrap; word-break:break-word; }
+  .chat-msg.bot { align-self:flex-start; background:#fff; color:var(--ink); border:1px solid var(--line); }
+  .chat-msg.user { align-self:flex-end; background:var(--blue2); color:#fff; }
+  .chat-msg.sys { align-self:center; background:#fff8e6; color:#7a5410; font-size:12px; }
+  .chat-input { display:flex; gap:8px; padding:10px 12px; border-top:1px solid var(--line); }
+  .chat-input input { flex:1; height:36px; }
+  .chat-input .btn { height:36px; padding:0 14px; }
 </style>
 </head>
 <body>
@@ -105,6 +134,18 @@
   <div class="trains" id="trainList"><div class="empty">正在加载车次…</div></div>
 </main>
 
+<!-- #136 智能客服挂件 -->
+<button class="chat-fab" id="chatFab" title="智能客服">💬</button>
+<div class="chat-panel" id="chatPanel">
+  <div class="chat-head">在线客服 <button class="close" id="chatClose" title="关闭">×</button></div>
+  <div class="chat-body" id="chatBody"></div>
+  <div class="chat-input">
+    <input id="chatInput" placeholder="描述你的问题，如退票、时刻、票价…" maxlength="200" />
+    <button class="btn" id="chatSend">发送</button>
+  </div>
+</div>
+
+
 <!-- 购票信息 -->
 <div class="mask" id="buyMask">
   <div class="dialog wide">
@@ -125,6 +166,7 @@
       <b>乘车人</b><span>单笔最多 <b id="buyMaxPax">5</b> 人；儿童/学生按折扣计价</span>
       <button class="btn ghost" id="addPax" type="button">+ 添加乘客</button>
     </div>
+    <div id="seatMapWrap" class="seat-map-wrap" style="display:none"></div>
     <div id="paxList"></div>
     <div class="orderbox" id="buySummary"></div>
     <div class="actions">
@@ -195,7 +237,7 @@
     <div class="hint">改签会按新路线重新计价并重新分配座位；差价需在游戏内支付。</div>
     <div class="field"><label>新车次</label><input id="changeTrain" maxlength="20" placeholder="如 G7001" /></div>
     <div class="field"><label>新日期</label><input id="changeDate" type="date" /></div>
-    <div class="field"><label>新席别</label><select id="changeSeat"><option>二等座</option><option>一等座</option><option>商务座</option></select></div>
+    <div class="field"><label>新席别</label><select id="changeSeat"><option>二等座</option><option>一等座</option><option>商务座</option><option>硬卧</option><option>软卧</option><option>硬座</option><option>无座</option></select></div>
     <div class="actions">
       <button class="btn ghost" data-close="changeMask">取消</button>
       <button class="btn" id="changeConfirm">确认改签</button>
@@ -472,6 +514,102 @@
         select.value = '';
       }
       select.removeAttribute('data-pref');
+    });
+    renderSleeperMap();
+  }
+
+  /* #139 卧铺铺位选座图：按车厢 → 排 → 上/中/下（或上/下）分层展示可选铺位 */
+  function isSleeperType(type) {
+    return type === '硬卧' || type === '软卧';
+  }
+
+  function berthOrderOf(type) {
+    return type === '软卧' ? ['上', '下'] : ['上', '中', '下'];
+  }
+
+  function parseSeatLabel(label) {
+    var m = String(label || '').match(/^(\d+)车(\d+)([上中下])$/);
+    if (!m) return null;
+    return { car: m[1], row: m[2], berth: m[3] };
+  }
+
+  function pickedIndexes() {
+    return collectPassengers()
+      .filter(function (p) { return p.seatIndex !== null; })
+      .map(function (p) { return p.seatIndex; });
+  }
+
+  function toggleBerth(index) {
+    var rows = Array.prototype.slice.call($('paxList').children);
+    if (!rows.length) return;
+    var selected = pickedIndexes();
+    var already = selected.indexOf(index);
+    if (already >= 0) {
+      // 再次点击同一铺位：取消对应乘客的预选
+      var cur = rows[already];
+      if (cur) cur.querySelector('.pax-seat').value = '';
+    } else {
+      // 优先分配给尚未指定座位的乘客；都已选则替换第一位
+      var emptyIdx = rows.findIndex(function (row) {
+        return row.querySelector('.pax-seat').value === '';
+      });
+      var target = emptyIdx >= 0 ? rows[emptyIdx] : rows[0];
+      target.querySelector('.pax-seat').value = String(index);
+    }
+    refreshSeatSelects();
+    updateBuySummary();
+  }
+
+  function renderSleeperMap() {
+    var wrap = $('seatMapWrap');
+    var type = $('buySeat').value;
+    var seats = state.buySeats || [];
+    if (!isSleeperType(type)) { wrap.style.display = 'none'; wrap.innerHTML = ''; return; }
+
+    var picked = pickedIndexes();
+    var order = berthOrderOf(type);
+    // 按车厢、排分组：{ car: { row: [ {index,label,berth, parsed} ] } }
+    var groups = {};
+    seats.forEach(function (s) {
+      var p = parseSeatLabel(s.label);
+      if (!p) return;
+      (groups[p.car] = groups[p.car] || {})[p.row] = groups[p.car][p.row] || [];
+      groups[p.car][p.row].push({ index: s.index, label: s.label, berth: p.berth });
+    });
+
+    var carNos = Object.keys(groups).sort(function (a, b) { return Number(a) - Number(b); });
+    if (!carNos.length) {
+      wrap.style.display = 'block';
+      wrap.innerHTML = '<div class="hint">当前席别暂无可选铺位，可由系统分配。</div>';
+      return;
+    }
+
+    var legend =
+      '<div class="seat-map-head"><span>' + esc(type) + '铺位示意（点击铺位预选，再次点击取消）</span>' +
+      '<span class="seat-map-legend"><span><i class="legend-dot dot-free"></i>可选</span>' +
+      '<span><i class="legend-dot dot-picked"></i>已选</span></span></div>';
+
+    var html = carNos.map(function (car) {
+      var rows = Object.keys(groups[car]).sort(function (a, b) { return Number(a) - Number(b); });
+      var rowHtml = rows.map(function (row) {
+        var berths = groups[car][row].slice().sort(function (a, b) {
+          return order.indexOf(a.berth) - order.indexOf(b.berth);
+        });
+        var cells = berths.map(function (b) {
+          var isPicked = picked.indexOf(b.index) >= 0;
+          return '<button type="button" class="berth' + (isPicked ? ' picked' : '') + '" data-seat="' + b.index + '">' +
+            '<span class="b-no">' + esc(b.row) + '排</span>' + esc(b.berth) + '</button>';
+        }).join('');
+        return '<div class="seat-row"><span class="seat-row-no">' + esc(car) + '车 ' + esc(row) + '排</span>' +
+          '<div class="seat-berths">' + cells + '</div></div>';
+      }).join('');
+      return '<div class="seat-car"><div class="seat-car-title">' + esc(car) + ' 号车厢</div>' + rowHtml + '</div>';
+    }).join('');
+
+    wrap.style.display = 'block';
+    wrap.innerHTML = legend + html;
+    Array.prototype.forEach.call(wrap.querySelectorAll('.berth'), function (btn) {
+      btn.addEventListener('click', function () { toggleBerth(Number(btn.getAttribute('data-seat'))); });
     });
   }
 
@@ -947,6 +1085,64 @@
   });
 
   loadStations().then(loadTrains);
+})();
+</script>
+
+<script>
+/* #136 智能客服挂件：会话留档到 /public/chat，可被后台接入人工回复 */
+(function () {
+  var fab = document.getElementById('chatFab');
+  var panel = document.getElementById('chatPanel');
+  var body = document.getElementById('chatBody');
+  var input = document.getElementById('chatInput');
+  var send = document.getElementById('chatSend');
+  var close = document.getElementById('chatClose');
+  if (!fab || !panel) return;
+  var sessionId = localStorage.getItem('railway.chatSession') || '';
+  var greeted = false;
+
+  function add(text, who, sys) {
+    var d = document.createElement('div');
+    d.className = 'chat-msg ' + (sys ? 'sys' : who);
+    d.textContent = text;
+    body.appendChild(d);
+    body.scrollTop = body.scrollHeight;
+  }
+  function openPanel() {
+    panel.classList.add('show');
+    if (!greeted) { greeted = true; add('您好，请问有什么可以帮您？', 'bot'); }
+    input.focus();
+  }
+  fab.addEventListener('click', function () {
+    if (panel.classList.contains('show')) panel.classList.remove('show'); else openPanel();
+  });
+  close.addEventListener('click', function () { panel.classList.remove('show'); });
+
+  function postChat(message) {
+    var payload = { message: message, channel: 'web' };
+    if (sessionId) payload.sessionId = sessionId;
+    return fetch('/api/public/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(payload)
+    }).then(function (res) { return res.json(); }).then(function (data) {
+      if (data && data.code && data.code !== 200) throw new Error(data.message || '客服暂不可用');
+      var r = (data && data.result) ? data.result : data;
+      if (r && r.sessionId) { sessionId = r.sessionId; localStorage.setItem('railway.chatSession', sessionId); }
+      var reply = (r && r.reply) ? r.reply : '抱歉，我暂时没理解您的问题。';
+      add(reply, 'bot');
+      if (r && r.escalated) add('已为您转接人工客服，请描述你的问题哦。', '', true);
+    });
+  }
+  function submit() {
+    var text = (input.value || '').trim();
+    if (!text) return;
+    add(text, 'user');
+    input.value = '';
+    postChat(text).catch(function (err) { add('客服暂时不可用：' + err.message, 'bot'); });
+  }
+  send.addEventListener('click', submit);
+  input.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
 })();
 </script>
 

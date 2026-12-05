@@ -22,6 +22,41 @@
             style="width: 260px"
             @keyup.enter="loadData"
           />
+          <n-input
+            v-model:value="trainNo"
+            placeholder="车次号"
+            clearable
+            style="width: 130px"
+            @keyup.enter="loadData"
+          />
+          <n-input
+            v-model:value="date"
+            placeholder="乘车日期 YYYY-MM-DD"
+            clearable
+            style="width: 170px"
+            @keyup.enter="loadData"
+          />
+          <n-select
+            v-model:value="seatType"
+            :options="seatTypeOptions"
+            placeholder="席别"
+            clearable
+            style="width: 130px"
+          />
+          <n-input
+            v-model:value="from"
+            placeholder="出发站"
+            clearable
+            style="width: 130px"
+            @keyup.enter="loadData"
+          />
+          <n-input
+            v-model:value="to"
+            placeholder="到达站"
+            clearable
+            style="width: 130px"
+            @keyup.enter="loadData"
+          />
           <n-select v-model:value="status" :options="statusOptions" placeholder="订单状态" clearable style="width: 150px" />
           <n-button type="primary" ghost @click="loadData">查询</n-button>
           <n-button quaternary @click="resetFilter">重置</n-button>
@@ -160,6 +195,11 @@
   const loading = ref(false);
   const keyword = ref('');
   const status = ref<string | null>(null);
+  const trainNo = ref('');
+  const date = ref('');
+  const seatType = ref<string | null>(null);
+  const from = ref('');
+  const to = ref('');
   const orders = ref<OrderItem[]>([]);
   const showDetail = ref(false);
   const current = ref<OrderItem | null>(null);
@@ -197,6 +237,16 @@
     { label: '已支付', value: 'paid' },
     { label: '已退票', value: 'refunded' },
     { label: '已取消', value: 'canceled' },
+  ];
+
+  const seatTypeOptions: SelectOption[] = [
+    { label: '商务座', value: '商务座' },
+    { label: '一等座', value: '一等座' },
+    { label: '二等座', value: '二等座' },
+    { label: '无座', value: '无座' },
+    { label: '硬座', value: '硬座' },
+    { label: '硬卧', value: '硬卧' },
+    { label: '软卧', value: '软卧' },
   ];
 
   const statusText = (s: string) => ({ pending: '待支付', paid: '已支付', refunded: '已退票', canceled: '已取消' }[s] || s);
@@ -307,7 +357,15 @@
     loading.value = true;
     try {
       orders.value =
-        ((await getOrderList({ keyword: keyword.value.trim(), status: status.value || '' })) as OrderItem[]) || [];
+        ((await getOrderList({
+          keyword: keyword.value.trim(),
+          status: status.value || '',
+          trainNo: trainNo.value.trim(),
+          date: date.value.trim(),
+          seatType: seatType.value || '',
+          from: from.value.trim(),
+          to: to.value.trim(),
+        })) as OrderItem[]) || [];
     } catch (e: any) {
       message.error(e.message || '订单加载失败');
     } finally {
@@ -318,6 +376,11 @@
   function resetFilter() {
     keyword.value = '';
     status.value = null;
+    trainNo.value = '';
+    date.value = '';
+    seatType.value = null;
+    from.value = '';
+    to.value = '';
     loadData();
   }
 

@@ -19,8 +19,9 @@ export function getUserInfo() {
 
 /**
  * @description: 用户登录
+ * @param captchaToken 后端内部门禁 token（hCaptcha 启用时必传，未启用可不传）
  */
-export function login(params) {
+export function login(params: { username: string; password: string; captchaToken?: string }) {
   return Alova.Post(
     '/accounts/login',
     {
@@ -31,6 +32,7 @@ export function login(params) {
       meta: {
         isReturnNativeResponse: true,
       },
+      headers: params?.captchaToken ? { 'x-captcha': params.captchaToken } : {},
     }
   );
 }

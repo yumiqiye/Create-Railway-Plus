@@ -54,7 +54,7 @@
 <style lang="less" scoped>
   .frame {
     width: 100%;
-    height: 100vh;
+    height: calc(100vh - 110px);
 
     &-iframe {
       width: 100%;
@@ -62,6 +62,7 @@
       overflow: hidden;
       border: 0;
       box-sizing: border-box;
+      border-radius: 8px;
     }
   }
 </style>

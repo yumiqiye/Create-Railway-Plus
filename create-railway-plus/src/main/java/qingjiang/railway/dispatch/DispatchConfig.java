@@ -39,6 +39,8 @@ public final class DispatchConfig {
     public int syncIntervalTicks = 20;
     /** 兜底车底提前多少分钟调到起点站等待发车；0 表示到点才派车 */
     public int assignLeadMin = 5;
+    /** 是否把调度事件推送给在线管理员（OP≥2）聊天栏；/railway admin logs on|off 切换 */
+    public boolean adminNotify = true;
     /** 默认主题：dark / light */
     public String theme = "dark";
     /** 时刻表：trainId -> platformId -> HH:MM:SS */

@@ -57,7 +57,7 @@ public final class EmbeddedWebService {
 
     public static String lastError() { return lastError; }
 
-    public static synchronized void startIfEnabled() {
+    public static synchronized void startIfEnabled(int dispatchPort) {
         if (started) return;
         notified.clear();
         resolvedNode = null;
@@ -93,7 +93,7 @@ public final class EmbeddedWebService {
 
             int ticketPort = RailwayConfig.ticketPort();
             int adminPort = RailwayConfig.adminPort();
-            Map<String, String> env = environment(root, ticketPort, adminPort);
+            Map<String, String> env = environment(root, ticketPort, adminPort, dispatchPort);
 
             ticketProcess = launch(embedded, Path.of("ticket", "server.js"), env);
             if (!waitHealthy("http://127.0.0.1:" + ticketPort + "/health", 5000L)) {
@@ -271,7 +271,7 @@ public final class EmbeddedWebService {
         Files.writeString(embedded.resolve("config.toml"), config, StandardCharsets.UTF_8);
     }
 
-    private static Map<String, String> environment(Path root, int ticketPort, int adminPort) {
+    private static Map<String, String> environment(Path root, int ticketPort, int adminPort, int dispatchPort) {
         Map<String, String> env = new HashMap<>();
         env.put("QJ_ROOT_DIR", root.resolve("embedded").toAbsolutePath().toString());
         env.put("QJ_CONFIG_DIR", root.resolve("embedded").toAbsolutePath().toString());
@@ -279,6 +279,7 @@ public final class EmbeddedWebService {
         env.put("PORT", String.valueOf(ticketPort));
         env.put("ADMIN_PORT", String.valueOf(adminPort));
         env.put("TICKET_PORT", String.valueOf(ticketPort));
+        env.put("DISPATCH_PORT", String.valueOf(dispatchPort));
         env.put("NODE_PATH", root.resolve("embedded").resolve("ticket").resolve("node_modules").toAbsolutePath().toString());
         return env;
     }

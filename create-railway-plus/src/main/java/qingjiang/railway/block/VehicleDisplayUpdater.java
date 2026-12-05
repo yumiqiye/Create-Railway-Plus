@@ -1,15 +1,23 @@
 package qingjiang.railway.block;
 
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 import qingjiang.railway.dispatch.DispatchBridge;
 import qingjiang.railway.dispatch.DispatchSnapshot;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -20,6 +28,9 @@ import java.util.UUID;
 public final class VehicleDisplayUpdater {
 
     private VehicleDisplayUpdater() {}
+
+    /** 各车上一次播报到站，用于识别到站跳变，避免同一站重复广播。 */
+    private static final Map<String, String> LAST_STATION = new HashMap<>();
 
     public static void tick(MinecraftServer server) {
         if (server == null) return;
@@ -46,6 +57,8 @@ public final class VehicleDisplayUpdater {
                 }
             }
         }
+
+        announceArrivals(server, trains, carriages);
 
         for (VehicleDisplayBlockEntity display : VehicleDisplayBlockEntity.active()) {
             if (display.getLevel() == null || display.getLevel().isClientSide()) continue;
@@ -75,7 +88,65 @@ public final class VehicleDisplayUpdater {
             String destination = view.stationName != null && !view.stationName.isEmpty()
                     ? view.stationName : next;
             String eta = DispatchSnapshot.etaClockFor(view);
-            display.setAuto(view.name, destination, next, eta);
+            List<String> stops = view.scheduleStations == null ? List.of() : view.scheduleStations;
+            String marker = !next.isEmpty() ? next : view.stationName;
+            int nextIndex = -1;
+            if (!marker.isEmpty()) {
+                for (int i = 0; i < stops.size(); i += 1) {
+                    if (marker.equals(stops.get(i))) { nextIndex = i; break; }
+                }
+            }
+            display.setAuto(view.name, destination, next, eta, stops, nextIndex);
         }
+    }
+
+    /**
+     * 到站广播：识别列车当前停靠站相对上一帧发生跳变时，向车厢附近玩家推送播报文字，
+     * 并在车厢位置播放到站铃音。列车消失后清理其播报状态。
+     */
+    private static void announceArrivals(MinecraftServer server, List<DispatchBridge.TrainView> trains,
+                                         Map<UUID, Entity> carriages) {
+        Set<String> alive = new HashSet<>();
+        for (DispatchBridge.TrainView view : trains) {
+            if (view.id == null || view.id.isEmpty()) continue;
+            alive.add(view.id);
+            String station = view.stationName == null ? "" : view.stationName;
+            if (station.isEmpty()) continue;
+            String previous = LAST_STATION.get(view.id);
+            if (station.equals(previous)) continue;
+            LAST_STATION.put(view.id, station);
+
+            List<Entity> cars = new ArrayList<>();
+            for (String carriageId : view.carriageEntities) {
+                try {
+                    Entity car = carriages.get(UUID.fromString(carriageId));
+                    if (car != null && car.isAlive()) cars.add(car);
+                } catch (IllegalArgumentException ignored) {
+                }
+            }
+            if (cars.isEmpty()) continue;
+
+            Component message = Component.literal("【到站广播】" + view.name + " 已到达 " + station
+                    + " 站，下车请带好随身物品").withStyle(ChatFormatting.AQUA);
+            for (ServerLevel level : server.getAllLevels()) {
+                for (ServerPlayer player : level.players()) {
+                    Vec3 pos = player.position();
+                    boolean near = false;
+                    for (Entity car : cars) {
+                        if (car.level() == level
+                                && (car.getBoundingBox().contains(pos) || car.position().distanceTo(pos) <= 5.0D)) {
+                            near = true;
+                            break;
+                        }
+                    }
+                    if (near) player.displayClientMessage(message, false);
+                }
+            }
+            for (Entity car : cars) {
+                car.level().playSound(null, car.blockPosition(), SoundEvents.BELL_BLOCK,
+                        SoundSource.PLAYERS, 0.9F, 1.0F);
+            }
+        }
+        LAST_STATION.keySet().retainAll(alive);
     }
 }

@@ -22,6 +22,13 @@
             clearable
             style="width: 200px"
           />
+          <n-select
+            v-model:value="groupFilter"
+            :options="groupOptions"
+            placeholder="按站场分组筛选"
+            clearable
+            style="width: 180px"
+          />
           <n-input
             v-model:value="keyword"
             placeholder="搜索车站名称 / 电报码"
@@ -84,6 +91,9 @@
         <n-form-item label="站台数">
           <n-input-number v-model:value="form.platformCount" :min="0" :max="99" :precision="0" style="width: 160px" />
         </n-form-item>
+        <n-form-item label="站场分组">
+          <n-input v-model:value="form.groupName" placeholder="可选，如：上行场 / 下行场 / A区" maxlength="20" />
+        </n-form-item>
         <n-form-item label="车站地址">
           <n-input v-model:value="form.address" placeholder="可选，用于车站大屏展示" maxlength="80" />
         </n-form-item>
@@ -123,6 +133,7 @@
   const saving = ref(false);
   const keyword = ref('');
   const cityFilter = ref<string | null>(null);
+  const groupFilter = ref<string | null>(null);
   const stations = ref<StationItem[]>([]);
   const cities = ref<CityItem[]>([]);
   const showModal = ref(false);
@@ -138,6 +149,7 @@
     status: 'normal' as 'normal' | 'maintenance' | 'closed',
     gateCount: 1,
     platformCount: 1,
+    groupName: '',
     address: '',
   });
 
@@ -154,6 +166,13 @@
 
   const cityOptions = computed<SelectOption[]>(() =>
     cities.value.map((c) => ({ label: `${c.name}（${c.code}）`, value: c.id }))
+  );
+
+  const groupOptions = computed<SelectOption[]>(() =>
+    [...new Set(stations.value.map((s) => (s.groupName || '').trim()).filter(Boolean))].map((g) => ({
+      label: g,
+      value: g,
+    }))
   );
 
   const rules: FormRules = {
@@ -180,8 +199,13 @@
     const kw = keyword.value.trim().toLowerCase();
     return stations.value.filter((s) => {
       if (cityFilter.value && s.cityId !== cityFilter.value) return false;
+      if (groupFilter.value && (s.groupName || '').trim() !== groupFilter.value) return false;
       if (!kw) return true;
-      return s.name.toLowerCase().includes(kw) || s.code.toLowerCase().includes(kw);
+      return (
+        s.name.toLowerCase().includes(kw) ||
+        s.code.toLowerCase().includes(kw) ||
+        String(s.groupName || '').toLowerCase().includes(kw)
+      );
     });
   });
 
@@ -197,6 +221,15 @@
         ]),
     },
     { title: '所属城市', key: 'cityName', width: 120 },
+    {
+      title: '站场分组',
+      key: 'groupName',
+      width: 120,
+      render: (row) =>
+        row.groupName
+          ? h(NTag, { size: 'small', type: 'info', bordered: false }, { default: () => row.groupName })
+          : '-',
+    },
     { title: '电报码', key: 'code', width: 90 },
     {
       title: '车站状态',
@@ -256,6 +289,7 @@
   function resetFilter() {
     keyword.value = '';
     cityFilter.value = null;
+    groupFilter.value = null;
   }
 
   function resetForm() {
@@ -265,6 +299,7 @@
     form.status = 'normal';
     form.gateCount = 1;
     form.platformCount = 1;
+    form.groupName = '';
     form.address = '';
     editingId.value = '';
     formRef.value?.restoreValidation();
@@ -295,6 +330,7 @@
     form.status = row.status || 'normal';
     form.gateCount = row.gateCount ?? 1;
     form.platformCount = row.platformCount ?? 1;
+    form.groupName = row.groupName || '';
     form.address = row.address || '';
     formRef.value?.restoreValidation();
     showModal.value = true;
@@ -311,6 +347,7 @@
         status: form.status,
         gateCount: form.gateCount ?? 0,
         platformCount: form.platformCount ?? 0,
+        groupName: form.groupName.trim(),
         address: form.address.trim(),
       };
       try {

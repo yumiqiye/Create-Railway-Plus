@@ -28,6 +28,8 @@ public final class DispatchService {
     public static String VERSION = "1.0.0";
     public static DispatchConfig CONFIG;
     public static DispatchService SERVICE;
+    /** 调度台账：事件流、车次行程、车底周转，供调度台面板查询。 */
+    public static final DispatchLedger LEDGER = new DispatchLedger();
 
     /** ETA 重算周期：200 tick = 10 秒。 */
     private static final int ETA_REFRESH_TICKS = 200;
@@ -35,6 +37,10 @@ public final class DispatchService {
     private final DispatchConfig cfg;
     private final DispatchWebServer web;
     private final DispatchScheduler scheduler = new DispatchScheduler();
+    /** 各列车上次异常告警时刻，用于周期性重复提醒。 */
+    private final java.util.Map<String, Long> anomalyLastAlert = new java.util.concurrent.ConcurrentHashMap();
+    /** 同类异常重复提醒间隔（毫秒）。 */
+    private static final long ANOMALY_REPEAT_MS = 120_000L;
 
     private volatile String localJson;
     private volatile String remoteJson;
@@ -62,6 +68,9 @@ public final class DispatchService {
 
     public void stop() {
         scheduler.reset();
+        LEDGER.reset();
+        anomalyLastAlert.clear();
+        DispatchAnnouncer.clear();
         DispatchBridge.clearManualLocks();
         try {
             web.close();
@@ -90,13 +99,18 @@ public final class DispatchService {
                 }
                 JsonObject snap = DispatchSnapshot.build(s, cfg);
                 snap.add("logs", logsCopy());
+                snap.add("events", LEDGER.eventsJson());
+                snap.add("trips", LEDGER.tripsJson());
+                snap.add("rolling", LEDGER.rollingJson());
                 localJson = GSON.toJson(snap);
             }
             if (tick % cfg.signalApplyIntervalTicks == 0) {
                 DispatchBridge.reapplyForced(s, cfg);
             }
             // 时刻表到点自动改派目的地
-            scheduler.tick(s, cfg, this::log);
+            scheduler.tick(s, cfg, this::log, this::onDispatchEvent);
+            // 异常列车周期性重复提醒（脱轨、长时间等待信号）
+            if (tick % 100 == 0) scanAnomalies();
             if (cfg.syncToClients && tick % cfg.syncIntervalTicks == 0) {
                 DispatchSyncNet.broadcast(s, currentJson());
             }
@@ -139,6 +153,10 @@ public final class DispatchService {
 
     // ---------------- 调度日志 ----------------
     private void log(String text) {
+        log(text, true);
+    }
+
+    private void log(String text, boolean push) {
         synchronized (logs) {
             JsonObject o = new JsonObject();
             o.addProperty("time", CLOCK.format(Instant.now()));
@@ -146,6 +164,39 @@ public final class DispatchService {
             logs.add(o);
             while (logs.size() > 40) logs.remove(0);
         }
+        // 管理员聊天同步可见：发车/到站/调车/信号/兜底等所有调度日志都推送给在线 OP；
+        // 公告器内置 120 秒去重，周期重复的同一条不会刷屏（网页台账仍照常留档）。
+        if (push) DispatchAnnouncer.announce(server, DispatchEvent.auto(text));
+    }
+
+    /** 扫描脱轨、长时间等待信号的列车，按固定间隔重复告警，避免异常被忽略。 */
+    private void scanAnomalies() {
+        long now = System.currentTimeMillis();
+        for (DispatchBridge.TrainView t : DispatchBridge.collectTrains()) {
+            String reason = null;
+            if (t.derailed) reason = "脱轨";
+            else if (t.waitingSignal) reason = "长时间等待信号";
+            if (reason == null) {
+                anomalyLastAlert.remove(t.id);
+                continue;
+            }
+            Long last = anomalyLastAlert.get(t.id);
+            if (last != null && now - last < ANOMALY_REPEAT_MS) continue;
+            anomalyLastAlert.put(t.id, now);
+            String place = (t.stationName == null || t.stationName.isEmpty()) ? "" : "（" + t.stationName + "）";
+            String text = "列车 " + t.name + " 异常：" + reason + place;
+            log(text, false);
+            LEDGER.recordEvent("alert", text);
+            DispatchAnnouncer.announce(server, DispatchEvent.alert(text));
+        }
+    }
+
+    /** 调度事件：既写入调度台网页日志，也推送给在线 OP（权限≥2）管理员聊天栏。 */
+    private void onDispatchEvent(DispatchEvent event) {
+        log(event.text(), false);
+        String kind = event.manual() ? "manual" : event.alert() ? "alert" : "auto";
+        LEDGER.recordEvent(kind, event.text());
+        DispatchAnnouncer.announce(server, event);
     }
 
     private JsonArray logsCopy() {
@@ -173,8 +224,11 @@ public final class DispatchService {
             result = DispatchBridge.setDestination(trainId, platformId);
             if (ok(result)) {
                 DispatchBridge.lockManual(trainId, platformId);
-                log("列车人工接管并改派目的地 -> " + str(payload, "stationName", platformId)
-                        + "（自动调度不再覆盖，可在列车卡片交还自动）");
+                String target = str(payload, "stationName", platformId);
+                log("列车人工接管并改派目的地 -> " + target
+                        + "（自动调度不再覆盖，可在列车卡片交还自动）", false);
+                DispatchAnnouncer.announce(server, DispatchEvent.manual(
+                        "人工改派：" + trainLabel(trainId) + " → " + target));
             }
         } else if ("release".equals(type)) {
             String trainId = str(payload, "trainId");
@@ -182,7 +236,18 @@ public final class DispatchService {
             result = new JsonObject();
             result.addProperty("ok", true);
             result.addProperty("message", "已交还自动调度");
-            log("列车交还自动调度：" + trainId);
+            log("列车交还自动调度：" + trainId, false);
+            DispatchAnnouncer.announce(server, DispatchEvent.manual(
+                    trainLabel(trainId) + " 已交还自动调度"));
+        } else if ("emergencyStop".equals(type)) {
+            String trainId = str(payload, "trainId");
+            result = DispatchBridge.emergencyStop(trainId);
+            if (ok(result)) {
+                DispatchBridge.lockManual(trainId, "");
+                log("紧急停车：" + trainLabel(trainId) + "（路径已取消，滑行制动）", false);
+                DispatchAnnouncer.announce(server, DispatchEvent.manual(
+                        "紧急停车：" + trainLabel(trainId)));
+            }
         } else {
             result = fail("未知指令: " + type);
         }
@@ -307,6 +372,12 @@ public final class DispatchService {
             JsonObject payload = parse(body);
             if (payload == null) return DispatchWebServer.Response.json(400, "{\"ok\":false,\"message\":\"JSON 无效\"}");
             return DispatchWebServer.Response.json(GSON.toJson(runOnServer("release", payload)));
+        }
+        if ("/api/emergencyStop".equals(path)) {
+            if (!"POST".equals(method)) return DispatchWebServer.Response.json(405, "{\"ok\":false,\"message\":\"请使用 POST\"}");
+            JsonObject payload = parse(body);
+            if (payload == null) return DispatchWebServer.Response.json(400, "{\"ok\":false,\"message\":\"JSON 无效\"}");
+            return DispatchWebServer.Response.json(GSON.toJson(runOnServer("emergencyStop", payload)));
         }
         if ("/api/config".equals(path)) {
             if ("POST".equals(method)) {
@@ -449,6 +520,15 @@ public final class DispatchService {
             }
         }
         return null;
+    }
+
+    /** 播报用列车标签：优先列车名，查不到回退短 UUID。 */
+    private String trainLabel(String trainId) {
+        if (trainId == null || trainId.isEmpty()) return "未知列车";
+        for (DispatchBridge.TrainView v : DispatchBridge.collectTrains()) {
+            if (trainId.equals(v.id)) return v.name == null || v.name.isEmpty() ? trainId : v.name;
+        }
+        return trainId.length() > 8 ? trainId.substring(0, 8) : trainId;
     }
 
     private static JsonObject fail(String message) {

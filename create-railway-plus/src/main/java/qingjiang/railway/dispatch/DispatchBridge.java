@@ -89,7 +89,7 @@ public final class DispatchBridge {
             C_GRAPH, C_NODE, C_EDGE, C_EPT, C_COUPLE, C_RT, C_SCHED, C_ENTRY, C_DESTIN, C_GROUP;
 
     private static Field F_RAILWAYS, F_TRAINS, F_GRAPHS, F_GROUPS,
-            F_TR_ID, F_TR_NAME, F_TR_SPEED, F_TR_NAV, F_TR_CARRIAGES, F_TR_GRAPH, F_TR_DERAILED,
+            F_TR_ID, F_TR_NAME, F_TR_SPEED, F_TR_TARGET_SPEED, F_TR_THROTTLE, F_TR_NAV, F_TR_CARRIAGES, F_TR_GRAPH, F_TR_DERAILED,
             F_NAV_DEST, F_NAV_DIST, F_NAV_WAIT,
             F_ST_NAME, F_ST_POS, F_ST_DIM,
             F_SIG_STATE,
@@ -99,7 +99,7 @@ public final class DispatchBridge {
     private static Method M_COUNT_PASSENGERS, M_POINT_POS, M_CAR_LEADING, M_CAR_FOREACH,
             M_NAV_FIND, M_NAV_START, M_GRAPH_NODES, M_GRAPH_LOCATE, M_GRAPH_CONNECTIONS, M_GRAPH_POINTS,
             M_GRAPH_CHECKSUM, M_NODE_LOCATION, M_EDGE_POS, M_EDGE_LEN, M_ST_PRESENT, M_ST_IMMINENT,
-            M_COUPLE_GET, M_COUPLE_SET, M_RT_GET_SCHEDULE, M_DEST_FILTER, M_TRAIN_GET_STATION;
+            M_COUPLE_GET, M_COUPLE_SET, M_RT_GET_SCHEDULE, M_DEST_FILTER, M_TRAIN_GET_STATION, M_NAV_CANCEL;
 
     private static Object EPT_SIGNAL, EPT_STATION;
     private static final Map<String, TrackCache> TRACK_CACHE = new ConcurrentHashMap<>();
@@ -149,6 +149,8 @@ public final class DispatchBridge {
             F_TR_ID = field(C_TRAIN, "id");
             F_TR_NAME = field(C_TRAIN, "name");
             F_TR_SPEED = field(C_TRAIN, "speed");
+            F_TR_TARGET_SPEED = field(C_TRAIN, "targetSpeed");
+            F_TR_THROTTLE = field(C_TRAIN, "throttle");
             F_TR_NAV = field(C_TRAIN, "navigation");
             F_TR_CARRIAGES = field(C_TRAIN, "carriages");
             F_TR_GRAPH = field(C_TRAIN, "graph");
@@ -182,6 +184,7 @@ public final class DispatchBridge {
             M_CAR_FOREACH = method(C_CAR, "forEachPresentEntity", Consumer.class);
             M_NAV_FIND = method(C_NAV, "findPathTo", C_STATION, double.class);
             M_NAV_START = method(C_NAV, "startNavigation", cDiscovered);
+            M_NAV_CANCEL = method(C_NAV, "cancelNavigation");
             M_GRAPH_NODES = method(C_GRAPH, "getNodes");
             M_GRAPH_LOCATE = method(C_GRAPH, "locateNode", cNodeLocation);
             M_GRAPH_CONNECTIONS = method(C_GRAPH, "getConnectionsFrom", C_NODE);
@@ -290,6 +293,15 @@ public final class DispatchBridge {
             return f.get(target);
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    private static void setField(Field f, Object target, Object value) {
+        if (f == null) return;
+        try {
+            f.set(target, value);
+        } catch (Throwable t) {
+            warn("setField:" + f.getName(), t);
         }
     }
 
@@ -830,6 +842,33 @@ public final class DispatchBridge {
         r.addProperty("ok", true);
         r.addProperty("message", "调度指令已下达：下一站 " + String.valueOf(stationName)
                 + (dist == null ? "" : "（剩余 " + Math.round(dist.doubleValue()) + " 格）"));
+        return r;
+    }
+
+    /**
+     * 紧急停车：取消导航路径（Create 公开 API Navigation.cancelNavigation），
+     * 并把目标速度与油门压到 0，列车进入被动减速滑行直至停下。
+     * 注意：Create 6.x 未提供区间限速的公开写入接口，外部直接写 targetSpeed 会被
+     * 每 tick 的 updateNavigationTarget 覆写，因此这里只做急停，不做持续限速。
+     */
+    public static JsonObject emergencyStop(String trainId) {
+        JsonObject r = new JsonObject();
+        if (!available()) return fail(r, "未检测到 Create");
+        Object train;
+        try {
+            train = map(get(F_TRAINS, manager())).get(UUID.fromString(trainId));
+        } catch (Throwable t) {
+            return fail(r, "列车 ID 无效");
+        }
+        if (train == null) return fail(r, "找不到该列车");
+        Object nav = get(F_TR_NAV, train);
+        if (nav != null) {
+            if (M_NAV_CANCEL != null) call(M_NAV_CANCEL, nav);
+        }
+        setField(F_TR_TARGET_SPEED, train, 0.0d);
+        setField(F_TR_THROTTLE, train, 0.0d);
+        r.addProperty("ok", true);
+        r.addProperty("message", "已触发紧急停车：行车路径已取消，列车将滑行制动至停车");
         return r;
     }
 

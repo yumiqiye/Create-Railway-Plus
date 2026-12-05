@@ -9,7 +9,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import qingjiang.railway.StaffTerminal;
 
-/** 人工检票机：右击输入身份证号或订单号，人工放行。 */
+/** 手持终端：工作人员手持的调度/检票终端，右击打开后台网页。 */
 public class ManualCheckItem extends Item {
     public ManualCheckItem(Properties properties) {
         super(properties);
@@ -19,7 +19,7 @@ public class ManualCheckItem extends Item {
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         if (!level.isClientSide && player instanceof ServerPlayer serverPlayer) {
             if (!serverPlayer.hasPermissions(2)) {
-                serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.literal("人工检票机仅限工作人员使用")
+                serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.literal("手持终端仅限工作人员使用")
                         .withStyle(net.minecraft.ChatFormatting.RED), true);
                 return InteractionResultHolder.fail(player.getItemInHand(hand));
             }

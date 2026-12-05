@@ -109,14 +109,28 @@ public class RailwayGateBlock extends Block {
     }
 
     private static VoxelShape bClosed(Direction f) {
-        VoxelShape open = bOpen(f);
-        VoxelShape bar = switch (f) {
-            case NORTH -> Block.box(4.0, 0, 9.0, 15.0, 18, 10.0);
-            case SOUTH -> Block.box(1.0, 0, 6.0, 12.0, 18, 7.0);
-            case EAST -> Block.box(6.0, 0, 4.0, 7.0, 18, 15.0);
-            default -> Block.box(9.0, 0, 1.0, 10.0, 18, 12.0);
+        // #146：封闭状态整体加高到 1.5 米（24px），防止玩家跳过；开门状态仍用 bOpen 的矮立柱。
+        VoxelShape pillars = switch (f) {
+            case NORTH -> Shapes.or(
+                    Block.box(0, 0, -5.0, 4.0, 24, 21.0),
+                    Block.box(15.0, 0, -5.0, 16, 24, 21.0));
+            case SOUTH -> Shapes.or(
+                    Block.box(12.0, 0, -5.0, 16, 24, 21.0),
+                    Block.box(0, 0, -5.0, 1.0, 24, 21.0));
+            case EAST -> Shapes.or(
+                    Block.box(-5.0, 0, 15.0, 21.0, 24, 16),
+                    Block.box(-5.0, 0, 0, 21.0, 24, 4.0));
+            default -> Shapes.or( // WEST
+                    Block.box(-5.0, 0, 0, 21.0, 24, 1.0),
+                    Block.box(-5.0, 0, 12.0, 21.0, 24, 16));
         };
-        return Shapes.or(open, bar);
+        VoxelShape bar = switch (f) {
+            case NORTH -> Block.box(4.0, 0, 9.0, 15.0, 24, 10.0);
+            case SOUTH -> Block.box(1.0, 0, 6.0, 12.0, 24, 7.0);
+            case EAST -> Block.box(6.0, 0, 4.0, 7.0, 24, 15.0);
+            default -> Block.box(9.0, 0, 1.0, 10.0, 24, 12.0);
+        };
+        return Shapes.or(pillars, bar);
     }
 
     private VoxelShape shape(BlockState state) {

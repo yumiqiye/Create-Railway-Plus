@@ -3,6 +3,7 @@ package qingjiang.railway;
 import com.google.gson.JsonObject;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
@@ -38,17 +39,18 @@ public final class RailwayEvents {
 
     @SubscribeEvent
     public static void onServerStarted(ServerStartedEvent event) {
-        EmbeddedWebService.startIfEnabled();
-        RailwayStore.load(event.getServer());
-        RailwaySettings.refreshAsync();
-        RailwayStore.refreshRemoteAsync();
-        RailwayStore.refreshDeviceConfigAsync();
-
         Path dispatchDir = FMLPaths.CONFIGDIR.get().resolve("railway_plus");
         RailwayDispatch.init(dispatchDir);
         DispatchService.CONFIG = DispatchConfig.load(dispatchDir.resolve("dispatch.json"));
         DispatchService.SERVICE = new DispatchService(DispatchService.CONFIG);
         DispatchService.SERVICE.startWeb();
+        int dispatchPort = DispatchService.SERVICE != null ? DispatchService.SERVICE.port() : 2217;
+
+        EmbeddedWebService.startIfEnabled(dispatchPort);
+        RailwayStore.load(event.getServer());
+        RailwaySettings.refreshAsync();
+        RailwayStore.refreshRemoteAsync();
+        RailwayStore.refreshDeviceConfigAsync();
     }
 
     @SubscribeEvent
@@ -95,6 +97,7 @@ public final class RailwayEvents {
             }
             if (DispatchService.SERVICE != null) DispatchService.SERVICE.onEndTick(server);
             EmbeddedWebService.notifyPlayers(server);
+            RailwayStationParticles.tick(server);
             if (tickCounter % 20 == 0) {
                 VehicleDisplayUpdater.tick(server);
             }
@@ -166,6 +169,11 @@ public final class RailwayEvents {
     }
 
     private static boolean handleVendor(ServerPlayer player, ItemStack stack, BlockPos pos, BlockState state) {
+        if (!RailwayGuardCompat.canInteract(player, pos)) {
+            player.displayClientMessage(Component.literal("你没有在此区域使用购票机的权限，请联系工作人员")
+                    .withStyle(ChatFormatting.RED), true);
+            return true;
+        }
         RailwayStore.VendorSetting vendor = RailwayStore.vendor(player.level(), pos);
         if ("disabled".equals(vendor.status)) {
             player.displayClientMessage(Component.literal("该购票机已停用，请联系工作人员")
@@ -266,15 +274,17 @@ public final class RailwayEvents {
     }
 
     private static boolean handleGate(ServerPlayer player, ItemStack stack, BlockPos pos, BlockState state) {
-        if (isAdmin(player) && CrhCompat.isWrench(stack)) {
+        boolean gateTool = stack.is(ModItems.GATE_TOOL.get()) || CrhCompat.isWrench(stack);
+        if (isAdmin(player) && gateTool) {
             RailwayStore.GateSetting setting = RailwayStore.gate(player.level(), pos, state);
+            String message;
             if (player.isShiftKeyDown()) {
-                setting.disabled = !setting.disabled;
+                message = cycleGateAccess(setting);
             } else {
                 setting.type = (setting.type + 1) % 3;
+                message = "闸机类型：" + GateLogic.typeName(setting.type) + "　" + describeGateAccess(setting);
             }
             RailwayStore.save(player.getServer());
-            String message = setting.disabled ? "闸机已停用" : "闸机类型：" + GateLogic.typeName(setting.type);
             player.displayClientMessage(Component.literal(message).withStyle(ChatFormatting.AQUA), true);
             broadcast(player, pos, setting, message);
             return true;
@@ -285,8 +295,39 @@ public final class RailwayEvents {
                 || CrhCompat.isVoucher(stack) || metroTicket || metroCard;
         if (!ticketLike || CrhCompat.isWrench(stack)) return false;
 
+        if (!RailwayGuardCompat.canInteract(player, pos)) {
+            String denied = "你没有在此区域通行或检票的权限，请联系工作人员";
+            GateLogic.notifyPlayer(player, denied, false);
+            RailwayStore.GateSetting deniedSetting = RailwayStore.gate(player.level(), pos, state);
+            RailwayStore.setGateMessage(player.level(), pos, deniedSetting, denied, 6000L);
+            playGateSound(player, false);
+            return true;
+        }
+
         RailwayStore.GateSetting setting = RailwayStore.gate(player.level(), pos, state);
         String station = CrhCompat.stationNameAt(player.level(), pos);
+
+        // #143 单向闸机：不检票，仅允许沿闸机朝向(FACING)方向通过，从反向靠近则拦截。
+        if (setting.oneWay) {
+            Direction facing = state.getValue(qingjiang.railway.block.RailwayGateBlock.FACING);
+            double along = (player.getX() - (pos.getX() + 0.5)) * facing.getStepX()
+                    + (player.getZ() - (pos.getZ() + 0.5)) * facing.getStepZ();
+            if (along > 0) {
+                String denied = "此闸机为单向通道，请从另一侧通行";
+                GateLogic.notifyPlayer(player, denied, false);
+                RailwayStore.setGateMessage(player.level(), pos, setting, denied, 6000L);
+                broadcast(player, pos, setting, denied);
+                playGateSound(player, false);
+                return true;
+            }
+            String passMsg = "单向通行";
+            CrhCompat.openGate(player.level(), pos);
+            GateLogic.notifyPlayer(player, passMsg, true);
+            RailwayStore.setGateMessage(player.level(), pos, setting, passMsg, 6000L);
+            broadcast(player, pos, setting, passMsg);
+            playGateSound(player, true);
+            return true;
+        }
 
         if (metroTicket || metroCard) {
             String mName = metroTicket ? MetroNbt.ticketPlayerName(stack) : MetroNbt.cardPlayerName(stack);
@@ -356,6 +397,19 @@ public final class RailwayEvents {
         }
         GateLogic.Result result = GateLogic.validate(stack, setting.type, setting.disabled, station);
         if (result.allowed()) {
+            // #142 席别限定闸机：仅放行指定席别（如商务座）。
+            if (!setting.requiredSeat.isBlank()) {
+                String seat = TicketNbt.seatType(stack);
+                if (!setting.requiredSeat.trim().equalsIgnoreCase(seat.trim())) {
+                    String msg = "本闸机仅限" + setting.requiredSeat + "乘客通行"
+                            + (seat.isBlank() ? "" : "，您的席别为 " + seat);
+                    GateLogic.notifyPlayer(player, msg, false);
+                    RailwayStore.setGateMessage(player.level(), pos, setting, msg, 6000L);
+                    broadcast(player, pos, setting, msg);
+                    playGateSound(player, false);
+                    return true;
+                }
+            }
             String pName = OrderGateSync.passengerName(stack);
             String pIdNo = OrderGateSync.passengerIdNo(stack);
             if (BlacklistSync.isBlocked("highspeed", pName, pIdNo)) {
@@ -383,6 +437,40 @@ public final class RailwayEvents {
             playGateSound(player, false);
         }
         return true;
+    }
+
+    /** #145/#143/#142：Shift+闸机工具循环 常规检票 → 单向通行 → 商务座 → 一等座 → 二等座 → 常规。 */
+    private static String cycleGateAccess(RailwayStore.GateSetting setting) {
+        String[] seats = {"商务座", "一等座", "二等座"};
+        int idx;
+        if (setting.oneWay) {
+            idx = 1;
+        } else if (setting.requiredSeat.isBlank()) {
+            idx = 0;
+        } else {
+            idx = 2;
+            for (int i = 0; i < seats.length; i++) {
+                if (seats[i].equals(setting.requiredSeat)) {
+                    idx = 2 + i;
+                    break;
+                }
+            }
+        }
+        int next = (idx + 1) % (seats.length + 2);
+        setting.oneWay = false;
+        setting.requiredSeat = "";
+        if (next == 1) {
+            setting.oneWay = true;
+        } else if (next >= 2) {
+            setting.requiredSeat = seats[next - 2];
+        }
+        return describeGateAccess(setting);
+    }
+
+    private static String describeGateAccess(RailwayStore.GateSetting setting) {
+        if (setting.oneWay) return "通行模式：单向通行（不检票）";
+        if (!setting.requiredSeat.isBlank()) return "通行模式：仅限" + setting.requiredSeat;
+        return "通行模式：常规检票";
     }
 
     private static void playGateSound(ServerPlayer player, boolean success) {

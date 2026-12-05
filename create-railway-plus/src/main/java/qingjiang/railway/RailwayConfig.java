@@ -18,6 +18,10 @@ public final class RailwayConfig {
     public static final ModConfigSpec.ConfigValue<String> NODE_COMMAND;
     public static final ModConfigSpec.IntValue TICKET_PORT;
     public static final ModConfigSpec.IntValue ADMIN_PORT;
+    public static final ModConfigSpec.BooleanValue GUARD_COMPAT;
+    public static final ModConfigSpec.ConfigValue<String> LP_NODE;
+    public static final ModConfigSpec.BooleanValue LP_WHITELIST;
+    public static final ModConfigSpec.BooleanValue STATION_PARTICLES;
 
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
@@ -48,6 +52,14 @@ public final class RailwayConfig {
                 .defineInRange("currencyPerFareUnit", 1, 1, 64);
         GATE_OPEN_TICKS = builder.comment("闸机放行后保持开门的 tick 数；20 tick=1 秒，越小越防尾随")
                 .defineInRange("gateOpenTicks", 15, 5, 60);
+        GUARD_COMPAT = builder.comment("是否启用世界保护/权限兼容（ArcadiaGuard 区域交互校验 + LuckPerms 权限节点）；关闭后所有玩家可直接使用设备")
+                .define("guardCompat", true);
+        LP_NODE = builder.comment("LuckPerms 控制购票/检票使用权限的节点名；仅在安装 LuckPerms 时生效")
+                .define("permissionNode", "railway.use");
+        LP_WHITELIST = builder.comment("LuckPerms 白名单模式：开启后未被显式授予节点的玩家视为无权；关闭后仅显式拒绝(FALSE)才拦截")
+                .define("permissionWhitelist", false);
+        STATION_PARTICLES = builder.comment("是否用蓝色粒子显示已划定车站的范围边界（仅在玩家附近渲染）")
+                .define("stationBoundaryParticles", true);
         builder.pop();
         SPEC = builder.build();
     }
@@ -108,5 +120,22 @@ public final class RailwayConfig {
 
     public static int gateOpenTicks() {
         return GATE_OPEN_TICKS.get();
+    }
+
+    public static boolean guardCompatEnabled() {
+        return GUARD_COMPAT.get();
+    }
+
+    public static String permissionNode() {
+        String value = LP_NODE.get();
+        return value == null || value.isBlank() ? "railway.use" : value.trim();
+    }
+
+    public static boolean permissionWhitelist() {
+        return LP_WHITELIST.get();
+    }
+
+    public static boolean stationParticles() {
+        return STATION_PARTICLES.get();
     }
 }

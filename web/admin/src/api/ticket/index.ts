@@ -23,6 +23,7 @@ export interface StationItem {
   status?: 'normal' | 'maintenance' | 'closed';
   gateCount?: number;
   platformCount?: number;
+  groupName?: string;
   address?: string;
   trainCount?: number;
 }
@@ -33,6 +34,9 @@ export interface SeatItem {
   total: number;
   sold?: number;
   remaining?: number;
+  letters?: string[] | string;
+  rowsPerCar?: number;
+  deck?: string;
 }
 
 export interface TrainItem {
@@ -79,6 +83,8 @@ export interface TrainItem {
     }
   >;
   landmarkColor: string;
+  bureauId?: string;
+  bureauName?: string;
   seats: SeatItem[];
   stops?: { stationId: string; name: string; km: number; dwellMin?: number }[];
   totalRemaining: number;
@@ -157,6 +163,28 @@ export const updateStation = (id: string, data: Partial<StationItem>) =>
   Alova.Put(`/ticket/stations/${id}`, data);
 export const deleteStation = (id: string) => Alova.Delete(`/ticket/stations/${id}`);
 
+/* ---------------- 车辆 / 车组档案 ---------------- */
+export interface VehicleItem {
+  id: string;
+  code: string;
+  name: string;
+  type: string;
+  cars: number;
+  seats: number;
+  bureauId?: string;
+  bureauName?: string;
+  line?: string;
+  status: 'active' | 'standby' | 'maintenance' | 'retired';
+  remark?: string;
+  createdAt?: string;
+}
+export const getVehicleList = (params?: { keyword?: string; status?: string; type?: string; bureauId?: string }) =>
+  Alova.Get<VehicleItem[]>('/ticket/vehicles', { params });
+export const createVehicle = (data: Partial<VehicleItem>) => Alova.Post('/ticket/vehicles', data);
+export const updateVehicle = (id: string, data: Partial<VehicleItem>) =>
+  Alova.Put(`/ticket/vehicles/${id}`, data);
+export const deleteVehicle = (id: string) => Alova.Delete(`/ticket/vehicles/${id}`);
+
 /* ---------------- 车次 ---------------- */
 export const getTrainList = (params?: { keyword?: string; date?: string }) =>
   Alova.Get<TrainItem[]>('/ticket/trains', { params });
@@ -204,8 +232,15 @@ export const importTimetable = (trains: TimetableTrainInput[]) =>
   Alova.Post<ImportResult>('/ticket/railway/admin/timetable/import', { trains });
 
 /* ---------------- 订单 ---------------- */
-export const getOrderList = (params?: { keyword?: string; status?: string }) =>
-  Alova.Get<OrderItem[]>('/ticket/orders', { params });
+export const getOrderList = (params?: {
+  keyword?: string;
+  status?: string;
+  trainNo?: string;
+  date?: string;
+  seatType?: string;
+  from?: string;
+  to?: string;
+}) => Alova.Get<OrderItem[]>('/ticket/orders', { params });
 export const getOrderDetail = (id: string) => Alova.Get<OrderItem>(`/ticket/orders/${id}`);
 export const updateOrderStatus = (id: string, status: string) =>
   Alova.Put(`/ticket/orders/${id}/status`, { status });
@@ -400,6 +435,7 @@ export interface SettingsItem {
   gateScreenEnabled?: boolean;
   versionStage?: string;
   metroEnabled?: boolean;
+  seatMultipliers?: Record<string, number>;
   ads?: AdItem[];
 }
 export const getSettings = () => Alova.Get<SettingsItem>('/ticket/settings');
@@ -652,6 +688,31 @@ export const getAlertList = (params?: {
 }) => Alova.Get<{ summary: AlertSummary; total: number; page: number; pageSize: number; rows: AlertItem[] }>('/alerts', { params });
 export const updateAlert = (id: string, action: 'ack' | 'ignore' | 'resolve', note?: string) =>
   Alova.Post<AlertItem>(`/alerts/${id}`, { action, note });
+
+/* ---------------- 智能客服会话 ---------------- */
+export interface ChatMessage {
+  role: 'user' | 'assistant' | 'agent';
+  text: string;
+  at?: string;
+  escalated?: boolean;
+}
+export interface ChatSessionItem {
+  id: string;
+  sessionId: string;
+  escalated: boolean;
+  meta?: { minecraftName?: string; channel?: string };
+  updatedAt?: string;
+  createdAt?: string;
+  messageCount: number;
+  lastMessage?: ChatMessage | null;
+}
+export interface ChatSessionDetail extends ChatSessionItem {
+  messages: ChatMessage[];
+}
+export const getChatSessions = () => Alova.Get<ChatSessionItem[]>('/chat');
+export const getChatSession = (id: string) => Alova.Get<ChatSessionDetail>(`/chat/${id}`);
+export const replyChat = (id: string, text: string) =>
+  Alova.Post<ChatSessionDetail>(`/chat/${id}/reply`, { text });
 
 /* ---------------- 运营报表 ---------------- */
 export interface ReportSummary {

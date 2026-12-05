@@ -64,7 +64,7 @@ node server.js
 ```
 
 - `baseUrl` 必须能被**游戏服务端**访问。
-- `adminBaseUrl` 是电脑/人工检票机在游戏内 MCEF 打开的 8001 后台地址。
+- `adminBaseUrl` 是电脑/手持终端在游戏内 MCEF 打开的 8001 后台地址。
 - `adminToken` 与后台“系统设置 → 铁路品牌 → 模组管理令牌”一致。
 - `fallbackCheckinMinutes` 只在网页端暂时不可用时兜底；正常情况下开检时间由后台设置自动同步。
 - `currencyItem` / `currencyName` / `currencyPerFareUnit` 决定游戏内扣款物品与提示名称，例如改成 `minecraft:diamond`、`钻石`。
@@ -95,11 +95,11 @@ node server.js
 | 闸机 | `railway_plus:gate_a` | 模组自带进站闸机外观；持机械动力扳手可在进站 / 检票 / 出站三种模式间切换 |
 | 国铁闸机 | `railway_plus:gate_b` | 模组自带出站闸机外观；持机械动力扳手可在进站 / 检票 / 出站三种模式间切换 |
 | 铁路电脑方块 | `railway_plus:computer` | 管理员右击在游戏内打开 `http://localhost:8001/` 后台；普通玩家右击发起现金支付，聊天栏显示未支付车票信息 |
-| 人工检票机 | `railway_plus:manual_checker` | 管理员右击打开 `http://localhost:8001/checkin/index`（检票管理），并让面前 6 格内的模组闸机开门 |
+| 手持终端 | `railway_plus:manual_checker` | 管理员右击打开 `http://localhost:8001/` 后台终端；网页内人工复核放行并打开对应闸机 |
 | 管理员闸机卡 | `railway_plus:admin_card` | 右键任意闸机直接放行，不校验车票、身份证、储值卡或闸机停用状态 |
 | 车站引导屏 | `railway_plus:guide_screen` | 无右键交互，放置后自动显示所在车站的 `guide.html`；相邻同朝向的屏自动拼成一条长屏；管理员可用 `/railway admin screen scale <x y z> <0.5~1.5>` 调整单屏缩放 |
 
-电脑/人工检票机、管理员闸机卡都要求权限等级 2（OP / 工作人员）；普通玩家使用电脑只会发起现金支付请求，管理员旁路物品会被拒绝。
+电脑/手持终端、管理员闸机卡都要求权限等级 2（OP / 工作人员）；普通玩家使用电脑只会发起现金支付请求，管理员旁路物品会被拒绝。
 
 车站引导屏说明：
 

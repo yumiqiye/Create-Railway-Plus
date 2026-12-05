@@ -37,9 +37,18 @@ public final class DispatchScheduler {
     private final Map<String, String> assignedTrain = new ConcurrentHashMap<>();
     /** 兜底分配反查：trainId -> 车次号，避免一辆车同时担两班。 */
     private final Map<String, String> assignedToTrain = new ConcurrentHashMap<>();
+    /** 已播报过“到达起点站”的列车，避免每个周期重复推送。 */
+    private final Set<String> announcedStart = ConcurrentHashMap.newKeySet();
+    /** 已播报过“终到回池”的列车。 */
+    private final Set<String> announcedEnd = ConcurrentHashMap.newKeySet();
+    /** 已播报过“到达中间站”的列车+站序，key = trainId#stopIndex。 */
+    private final Set<String> announcedDwell = ConcurrentHashMap.newKeySet();
+    /** 已播报过“复用/选用车底调往起点站”的条目，key = 车次号#站台id，避免每个周期重复刷屏。 */
+    private final Set<String> announcedReuse = ConcurrentHashMap.newKeySet();
     private int tick;
 
-    public void tick(MinecraftServer server, DispatchConfig cfg, Consumer<String> log) {
+    public void tick(MinecraftServer server, DispatchConfig cfg, Consumer<String> log,
+                     Consumer<DispatchEvent> events) {
         if (++tick % CHECK_INTERVAL != 0) return;
 
         long now = System.currentTimeMillis();
@@ -56,7 +65,7 @@ public final class DispatchScheduler {
             String trainId = entry.getKey();
             for (Map.Entry<String, String> plan : entry.getValue().entrySet()) {
                 firePlanned(trainId, plan.getKey(), plan.getValue(), "手动排点",
-                        trainById, platformById, now, log, true);
+                        trainById, platformById, now, log, events, true);
             }
         }
 
@@ -64,7 +73,9 @@ public final class DispatchScheduler {
         ScheduleBridge.refreshAsync();
         List<ScheduleBridge.BackendTrain> backend = ScheduleBridge.backendTrains();
         if (backend.isEmpty()) {
-            logOnce("backend|empty", log, "[后台车次] 暂未拉取到车次时刻表（检查票务后端 3000 与内部访问密钥）");
+            String msg = "[后台车次] 暂未拉取到车次时刻表（检查票务后端 3000 与内部访问密钥）";
+            logOnce("backend|empty", log, msg);
+            events.accept(DispatchEvent.alert(msg));
         }
 
         // 先收集人工命名绑定（列车名=车次号）的列车；兜底选车底时排除这些已占用车。
@@ -84,7 +95,9 @@ public final class DispatchScheduler {
             for (String no : new ArrayList<>(assignedTrain.keySet())) {
                 if (!currentNos.contains(no)) {
                     releaseAssignment(no);
-                    logOnce("released|" + no, log, "[兜底车底] 车次 " + no + " 已不在时刻表，释放担当车底");
+                    String msg = "车次 " + no + " 已不在时刻表，释放担当车底";
+                    logOnce("released|" + no, log, "[兜底车底] " + msg);
+                    events.accept(DispatchEvent.auto(msg));
                 }
             }
         }
@@ -95,7 +108,7 @@ public final class DispatchScheduler {
             List<DispatchBridge.PlatformView> starts = firstPlatforms(bt, platformById);
             if (!manualBound) {
                 trainId = ensureAssigned(bt, trainById, platformById, starts, namedBound,
-                        cfg.assignLeadMin, now, log);
+                        cfg.assignLeadMin, now, log, events);
                 if (trainId.isEmpty()) continue;
             }
             DispatchBridge.TrainView t = trainById.get(trainId);
@@ -103,6 +116,9 @@ public final class DispatchScheduler {
 
             // 兜底车底：尚未到达起点站候选站台时，本轮只负责把它调过去，不提前派发后续区段。
             if (!manualBound && !arrivedAtPlatform(t, starts)) continue;
+            if (!manualBound && announcedStart.add(trainId)) {
+                events.accept(DispatchEvent.auto(t.name + " 已到达起点站 " + t.stationName));
+            }
 
             List<ScheduleBridge.Stop> stops = bt.stops();
             boolean multiStop = stops != null && stops.size() >= 2;
@@ -117,16 +133,27 @@ public final class DispatchScheduler {
             List<DispatchBridge.PlatformView> ends = ScheduleBridge.platformsForStation(
                     bt.toStation(), platformById, bt.platform());
             // 兜底车底到达终到站后释放回车底池。
-            if (!manualBound && arrivedAtPlatform(t, ends)) releaseAssignment(bt.trainNo());
+            if (!manualBound && arrivedAtPlatform(t, ends)) {
+                if (announcedEnd.add(trainId)) {
+                    events.accept(DispatchEvent.auto(bt.trainNo() + " 终到 " + t.stationName
+                            + "，车底 " + t.name + " 回池"));
+                }
+                DispatchService.LEDGER.recordArrival(bt.trainNo(), "");
+                releaseAssignment(bt.trainNo());
+            }
 
             if (!multiStop) {
                 firePlannedCandidates(trainId, ends, bt.departTime(), "后台车次",
-                        trainById, platformById, now, log, true);
+                        trainById, platformById, now, log, events, true);
                 continue;
             }
 
             int current = currentStopIndex(t, pids);
             trackDwell(trainId, t, current, stops, pids, now);
+            if (current > 0 && current < stops.size() - 1 && announcedDwell.add(trainId + "#" + current)) {
+                events.accept(DispatchEvent.auto(t.name + " 到达中间站 " + t.stationName + "，停留 "
+                        + stops.get(current).dwellMin() + " 分钟"));
+            }
             int next = current + 1;
             if (next >= pids.size()) continue; // 已到终到站
             Long until = dwellUntil.get(trainId);
@@ -136,10 +163,10 @@ public final class DispatchScheduler {
             if (next == pids.size() - 1) {
                 // 下一为终到站：规划失败时自动改走同站其他候选站台
                 firePlannedCandidates(trainId, ends, time, "后台车次(经停)",
-                        trainById, platformById, now, log, current == 0);
+                        trainById, platformById, now, log, events, current == 0);
             } else {
                 firePlanned(trainId, pids.get(next), time, "后台车次(经停)",
-                        trainById, platformById, now, log, current == 0);
+                        trainById, platformById, now, log, events, current == 0);
             }
         }
     }
@@ -193,7 +220,8 @@ public final class DispatchScheduler {
             Map<String, DispatchBridge.TrainView> trainById,
             Map<String, DispatchBridge.PlatformView> platformById,
             List<DispatchBridge.PlatformView> starts,
-            Set<String> namedBound, int leadMin, long now, Consumer<String> log) {
+            Set<String> namedBound, int leadMin, long now, Consumer<String> log,
+            Consumer<DispatchEvent> events) {
         String no = bt.trainNo() == null ? "" : bt.trainNo().trim();
         if (no.isEmpty()) return "";
 
@@ -207,7 +235,11 @@ public final class DispatchScheduler {
                 for (DispatchBridge.PlatformView p : starts) {
                     JsonObject r = DispatchBridge.setDestination(existing, p.id);
                     if (r != null && r.has("ok") && r.get("ok").getAsBoolean()) {
-                        log.accept("[兜底车底] " + no + " 复用 " + et.name + " 调往起点站 " + p.name);
+                        String detail = assignDetail(bt, et, p, "复用");
+                        if (announcedReuse.add(no + "#" + p.id)) {
+                            log.accept("[兜底车底] " + detail);
+                            events.accept(DispatchEvent.auto(detail));
+                        }
                         return existing;
                     }
                 }
@@ -217,14 +249,18 @@ public final class DispatchScheduler {
 
         long planned = plannedMillisToday(bt.departTime(), now);
         if (planned < 0) {
-            logOnce(no + "|time", log, "[兜底车底] " + no + " 时刻无法解析：'" + bt.departTime() + "'");
+            String msg = no + " 时刻无法解析：'" + bt.departTime() + "'";
+            logOnce(no + "|time", log, "[兜底车底] " + msg);
+            events.accept(DispatchEvent.alert(msg));
             return "";
         }
         if (leadMin > 0 && now < planned - leadMin * 60_000L) return ""; // 未到提前调车窗口
 
         if (starts.isEmpty()) {
-            logOnce(no + "|start", log, "[兜底车底] " + no + " 起点站「" + bt.fromStation()
-                    + "」未匹配到 Create 站台（核对后台车站名与站台分组/方块名一致）");
+            String msg = no + " 起点站「" + bt.fromStation()
+                    + "」未匹配到 Create 站台（核对后台车站名与站台分组/方块名一致）";
+            logOnce(no + "|start", log, "[兜底车底] " + msg);
+            events.accept(DispatchEvent.alert(msg));
             return "";
         }
         DispatchBridge.PlatformView start0 = starts.get(0);
@@ -245,9 +281,11 @@ public final class DispatchScheduler {
             candidates.add(t);
         }
         if (candidates.isEmpty()) {
-            logOnce(no + "|pool", log, "[兜底车底] " + no + " 暂无空闲可用车底（总车 " + trainById.size()
+            String msg = no + " 暂无空闲可用车底（总车 " + trainById.size()
                     + "｜已占用/脱轨 " + used + "｜有客 " + onboard + "｜不同维度 " + wrongDim
-                    + "｜在途 " + enRoute + "）");
+                    + "｜在途 " + enRoute + "）";
+            logOnce(no + "|pool", log, "[兜底车底] " + msg);
+            events.accept(DispatchEvent.alert(msg));
             return "";
         }
         candidates.sort(Comparator.comparingDouble(t -> distance(t, start0)));
@@ -265,14 +303,20 @@ public final class DispatchScheduler {
             if (picked != null) break;
         }
         if (picked == null) {
-            logOnce(no + "|assign", log, "[兜底车底] " + no + " 选车/调站失败（候选车底 " + candidates.size()
-                    + "｜候选站台 " + starts.size() + "）：" + lastReason);
+            String msg = no + " 选车/调站失败（候选车底 " + candidates.size()
+                    + "｜候选站台 " + starts.size() + "）：" + lastReason;
+            logOnce(no + "|assign", log, "[兜底车底] " + msg);
+            events.accept(DispatchEvent.alert(msg));
             return "";
         }
 
         assignedTrain.put(no, picked.id);
         assignedToTrain.put(picked.id, no);
-        log.accept("[兜底车底] " + no + " 选用 " + picked.name + " 调往起点站 " + pickedP.name);
+        DispatchService.LEDGER.recordAssign(picked.id, picked.name, no, bt.fromStation(), bt.toStation());
+        String detail = assignDetail(bt, picked, pickedP, "选用");
+        announcedReuse.add(no + "#" + pickedP.id);
+        log.accept("[兜底车底] " + detail);
+        events.accept(DispatchEvent.auto(detail));
         return picked.id;
     }
 
@@ -288,6 +332,29 @@ public final class DispatchScheduler {
         return ScheduleBridge.platformsForStation(bt.fromStation(), platformById, bt.platform());
     }
 
+    /** 拼接选/调车底事件的详细文案：车次、区间、发车时刻、车底、目标站台与车底当前位置/距离。 */
+    private static String assignDetail(ScheduleBridge.BackendTrain bt, DispatchBridge.TrainView t,
+                                       DispatchBridge.PlatformView p, String verb) {
+        StringBuilder sb = new StringBuilder();
+        String no = bt.trainNo() == null ? "" : bt.trainNo().trim();
+        sb.append(no);
+        String from = bt.fromStation() == null ? "" : bt.fromStation().trim();
+        String to = bt.toStation() == null ? "" : bt.toStation().trim();
+        if (!from.isEmpty() || !to.isEmpty()) {
+            sb.append("（").append(from.isEmpty() ? "—" : from)
+              .append(" → ").append(to.isEmpty() ? "—" : to).append("）");
+        }
+        if (bt.departTime() != null && !bt.departTime().isBlank()) {
+            sb.append(" ").append(bt.departTime().trim()).append(" 发车");
+        }
+        sb.append(" ").append(verb).append("车底 ").append(t.name);
+        sb.append("，调往起点站「").append(p.name).append("」");
+        String here = t.stationName == null ? "" : t.stationName.trim();
+        if (!here.isEmpty()) sb.append("；当前位于 ").append(here);
+        if (t.distanceToDest >= 0) sb.append("，距目标约 ").append(Math.round(t.distanceToDest)).append(" 米");
+        return sb.toString();
+    }
+
     private static double distance(DispatchBridge.TrainView t, DispatchBridge.PlatformView p) {
         if (p == null) return Double.MAX_VALUE;
         double dx = t.x - p.x;
@@ -298,20 +365,25 @@ public final class DispatchScheduler {
 
     private void releaseAssignment(String no) {
         String id = assignedTrain.remove(no);
-        if (id != null) assignedToTrain.remove(id);
+        if (id != null) {
+            assignedToTrain.remove(id);
+            DispatchService.LEDGER.recordRelease(id);
+        }
+        announcedReuse.removeIf(key -> key.startsWith(no + "#"));
     }
 
     private void firePlanned(String trainId, String platformId, String time, String source,
                              Map<String, DispatchBridge.TrainView> trainById,
                              Map<String, DispatchBridge.PlatformView> platformById,
-                             long now, Consumer<String> log, boolean gateByTime) {
+                             long now, Consumer<String> log, Consumer<DispatchEvent> events,
+                             boolean gateByTime) {
         DispatchBridge.PlatformView single = platformById.get(platformId);
         if (single == null) {
             single = new DispatchBridge.PlatformView();
             single.id = platformId;
             single.name = platformId;
         }
-        firePlannedCandidates(trainId, List.of(single), time, source, trainById, platformById, now, log, gateByTime);
+        firePlannedCandidates(trainId, List.of(single), time, source, trainById, platformById, now, log, events, gateByTime);
     }
 
     /** 候选站台版本：规划/下发失败时自动改走同站其他候选站台，全部失败才记录调度失败。 */
@@ -319,11 +391,14 @@ public final class DispatchScheduler {
                              String time, String source,
                              Map<String, DispatchBridge.TrainView> trainById,
                              Map<String, DispatchBridge.PlatformView> platformById,
-                             long now, Consumer<String> log, boolean gateByTime) {
+                             long now, Consumer<String> log, Consumer<DispatchEvent> events,
+                             boolean gateByTime) {
         DispatchBridge.TrainView t = trainById.get(trainId);
         if (t == null) {
-            logOnce(trainId + "|", log, "[" + source + "] 时刻表未匹配到列车：" + shortId(trainId)
-                    + "（调度台列车列表中暂无该列车，请确认车次名与列车名一致）");
+            String msg = "时刻表未匹配到列车：" + shortId(trainId)
+                    + "（调度台列车列表中暂无该列车，请确认车次名与列车名一致）";
+            logOnce(trainId + "|", log, "[" + source + "] " + msg);
+            events.accept(DispatchEvent.alert(msg));
             return;
         }
         if (t.derailed) return;
@@ -360,11 +435,14 @@ public final class DispatchScheduler {
             boolean knownPlatform = platformById.containsKey(p0.id);
             String reason = lastReason;
             if (!knownPlatform) reason = "调度台站台列表中未找到该站台；" + reason;
-            logOnce(trainId + "|" + p0.id, log, "[" + source + "] 调度失败：" + t.name + " -> " + p0.name + "（" + reason + "）");
+            String msg = "调度失败：" + t.name + " -> " + p0.name + "（" + reason + "）";
+            logOnce(trainId + "|" + p0.id, log, "[" + source + "] " + msg);
+            events.accept(DispatchEvent.alert(msg));
             return;
         }
         if (!alreadyThere) {
             log.accept("[" + source + "] 自动调度：" + t.name + " -> " + chosen.name);
+            events.accept(DispatchEvent.auto(t.name + " -> " + chosen.name));
         }
     }
 
@@ -398,6 +476,10 @@ public final class DispatchScheduler {
         dwellUntil.clear();
         assignedTrain.clear();
         assignedToTrain.clear();
+        announcedStart.clear();
+        announcedEnd.clear();
+        announcedDwell.clear();
+        announcedReuse.clear();
         tick = 0;
     }
 }

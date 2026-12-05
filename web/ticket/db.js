@@ -25,6 +25,8 @@ const DEFAULT_SETTINGS = {
   minFare: 1,
   maxFare: 64,
   autoFare: true,
+  // 席别倍率（以二等座为基准），可在后台覆盖；未列出的席别按 1 倍计
+  seatMultipliers: { 商务座: 2, 一等座: 1.5, 二等座: 1, 无座: 1 },
   // 时刻推算：平均速度 km/h（不封顶）；中间站默认停车分钟
   highspeedSpeedKmh: 120,
   metroSpeedKmh: 30,
@@ -104,6 +106,7 @@ function buildSeed() {
     cities: [],
     stations: [],
     trains: [],
+    vehicles: [],
     quotas: [],
     passengers: [],
     orders: [],
@@ -128,6 +131,7 @@ function buildSeed() {
     security: { ...DEFAULT_SECURITY },
     logs: [],
     checkinEvents: [],
+    chatSessions: [],
     alerts: [],
   };
 }
@@ -137,6 +141,18 @@ function normalize(db) {
   if (!Array.isArray(db.cities)) db.cities = [];
   if (!Array.isArray(db.stations)) db.stations = [];
   if (!Array.isArray(db.trains)) db.trains = [];
+  if (!Array.isArray(db.vehicles)) db.vehicles = [];
+  db.vehicles.forEach((v) => {
+    if (!v.code) v.code = '';
+    if (!v.name) v.name = '';
+    if (!v.type) v.type = '动车组';
+    if (!['active', 'standby', 'maintenance', 'retired'].includes(v.status)) v.status = 'active';
+    if (!Number.isInteger(Number(v.cars)) || Number(v.cars) < 0) v.cars = 0;
+    if (!Number.isInteger(Number(v.seats)) || Number(v.seats) < 0) v.seats = 0;
+    if (!v.bureauId) v.bureauId = '';
+    if (!v.line) v.line = '';
+    if (!v.remark) v.remark = '';
+  });
   if (!Array.isArray(db.orders)) db.orders = [];
   if (!Array.isArray(db.quotas)) db.quotas = [];
   if (!Array.isArray(db.passengers)) db.passengers = [];
@@ -144,9 +160,15 @@ function normalize(db) {
   if (!db.security || typeof db.security !== 'object') db.security = { ...DEFAULT_SECURITY };
   if (!Array.isArray(db.security.blockedIps)) db.security.blockedIps = [];
   if (!Array.isArray(db.users)) db.users = [];
+  db.users.forEach((u) => {
+    if (!u.bindCode) u.bindCode = '';
+    if (!u.minecraftName) u.minecraftName = '';
+    if (!u.minecraftUuid) u.minecraftUuid = '';
+  });
   if (!Array.isArray(db.devices)) db.devices = [];
   if (!Array.isArray(db.logs)) db.logs = [];
   if (!Array.isArray(db.checkinEvents)) db.checkinEvents = [];
+  if (!Array.isArray(db.chatSessions)) db.chatSessions = [];
   if (!Array.isArray(db.alerts)) db.alerts = [];
   if (!Array.isArray(db.bureaus) || !db.bureaus.length) {
     db.bureaus = [
@@ -173,6 +195,11 @@ function normalize(db) {
   }
   if (!Array.isArray(db.accounts) || !db.accounts.length) db.accounts = defaultAccounts();
   db.settings = { ...seed.settings, ...(db.settings || {}) };
+  if (!db.settings.seatMultipliers || typeof db.settings.seatMultipliers !== 'object') {
+    db.settings.seatMultipliers = { ...seed.settings.seatMultipliers };
+  } else {
+    db.settings.seatMultipliers = { ...seed.settings.seatMultipliers, ...db.settings.seatMultipliers };
+  }
   delete db.settings.gateStationName;
   if (db.settings.entryWelcomeText === '欢迎光临，{station}') {
     db.settings.entryWelcomeText = '欢迎光临{station}';
@@ -276,6 +303,7 @@ function normalize(db) {
       };
     });
     if (!t.landmarkColor) t.landmarkColor = '蓝色';
+    if (!t.bureauId) t.bureauId = db.bureaus[0] ? db.bureaus[0].id : '';
   });
   // 兼容旧订单：补齐票种、检票与发票字段
   db.orders.forEach((o) => {

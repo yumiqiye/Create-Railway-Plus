@@ -8,6 +8,7 @@ import com.mojang.blaze3d.vertex.Tesselator;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.MenuAccess;
 import net.minecraft.client.renderer.GameRenderer;
@@ -21,7 +22,7 @@ import qingjiang.railway.menu.StaffTerminalMenu;
 import qingjiang.railway.network.StaffResultPayload;
 
 /**
- * 人工终端：电脑/检票机直接内嵌 8001 后台网页。
+ * 人工终端：电脑/手持终端直接内嵌 8001 后台网页。
  * 刻意使用普通 {@link Screen}，不使用 AbstractContainerScreen，避免 JEI 把它识别成容器界面并在右侧弹出配方面板。
  */
 public class StaffTerminalScreen extends Screen implements MenuAccess<StaffTerminalMenu> {
@@ -37,6 +38,8 @@ public class StaffTerminalScreen extends Screen implements MenuAccess<StaffTermi
     private int browserHeight;
     private int lastMouseX = -1;
     private int lastMouseY = -1;
+    private Button backButton;
+    private Button refreshButton;
 
     public StaffTerminalScreen(StaffTerminalMenu menu, Inventory inventory, Component title) {
         super(title);
@@ -71,7 +74,32 @@ public class StaffTerminalScreen extends Screen implements MenuAccess<StaffTermi
         ph = Math.max(120, this.height - 44);
         px = (this.width - pw) / 2;
         py = 12;
+        McefBridge.installPopupRedirect();
+        int barY = py + ph + 2;
+        refreshButton = Button.builder(Component.literal("⟳ 刷新"), b -> refreshPage())
+                .bounds(px + pw - 56, barY, 54, 16).build();
+        backButton = Button.builder(Component.literal("← 返回"), b -> goBack())
+                .bounds(px + pw - 114, barY, 54, 16).build();
+        addRenderableWidget(backButton);
+        addRenderableWidget(refreshButton);
         openBrowser();
+        updateButtonStates();
+    }
+
+    private void refreshPage() {
+        if (browser != null) McefBridge.reloadIgnoreCache(browser);
+        updateButtonStates();
+    }
+
+    private void goBack() {
+        if (browser != null && McefBridge.canGoBack(browser)) {
+            McefBridge.goBack(browser);
+        }
+        updateButtonStates();
+    }
+
+    private void updateButtonStates() {
+        if (backButton != null) backButton.active = browser != null && McefBridge.canGoBack(browser);
     }
 
     private String pageUrl() {
@@ -79,13 +107,12 @@ public class StaffTerminalScreen extends Screen implements MenuAccess<StaffTermi
         if (isCustomPage()) return UrlConfigService.DEFAULT_URL;
         String base = RailwayConfig.adminBaseUrl();
         return switch (menu.mode()) {
-            case 2 -> base + "/#/checkin/index";
-            case 3 -> base + "/";
+            case 2, 3 -> base + "/";
             default -> base + "/";
         };
     }
 
-    /** 平板 / 电视：展示玩家配置的自定义网页；电脑 / 检票机：绑定后台终端页。 */
+    /** 平板 / 电视：展示玩家配置的自定义网页；电脑 / 手持终端：绑定后台终端页。 */
     private boolean isCustomPage() {
         int m = menu.mode();
         return m == 4 || m == 5;
@@ -99,7 +126,7 @@ public class StaffTerminalScreen extends Screen implements MenuAccess<StaffTermi
 
     private String pageTitle() {
         return switch (menu.mode()) {
-            case 2 -> "人工检票机 · 8001 后台";
+            case 2 -> "手持终端 · 8001 后台";
             case 3 -> "车载调度屏 · 8001 后台";
             case 4 -> "手持平板 · 自定义网页";
             case 5 -> "世界电视 · 自定义网页";
@@ -108,9 +135,13 @@ public class StaffTerminalScreen extends Screen implements MenuAccess<StaffTermi
     }
 
     private void openBrowser() {
-        int scale = (int) Math.max(1.0D, Minecraft.getInstance().getWindow().getGuiScale());
-        int nextWidth = Math.min(2560, pw * scale);
-        int nextHeight = Math.min(1600, ph * scale);
+        // 按帧缓冲像素建立浏览器视口：GUI 缩放可能是小数（如 2.5），强转整数会压低内部分辨率，
+        // 再被放大到屏幕上就会发糊；这里四舍五入到实际像素，保持纹理与屏幕 1:1。
+        double scale = Math.max(1.0D, Minecraft.getInstance().getWindow().getGuiScale());
+        int nextWidth = (int) Math.round(pw * scale);
+        int nextHeight = (int) Math.round(ph * scale);
+        nextWidth = Math.min(3200, Math.max(320, nextWidth));
+        nextHeight = Math.min(2000, Math.max(240, nextHeight));
         if (browser != null) {
             if (nextWidth != browserWidth || nextHeight != browserHeight) {
                 browserWidth = nextWidth;
@@ -122,6 +153,9 @@ public class StaffTerminalScreen extends Screen implements MenuAccess<StaffTermi
         browserWidth = nextWidth;
         browserHeight = nextHeight;
         browser = McefBridge.create(pageUrl(), browserWidth, browserHeight);
+        // 二次进入时忽略缓存重新拉取，避免保留上一次的旧页面。
+        if (browser != null) McefBridge.reloadIgnoreCache(browser);
+        updateButtonStates();
     }
 
     @Override
@@ -136,6 +170,7 @@ public class StaffTerminalScreen extends Screen implements MenuAccess<StaffTermi
                 graphics.drawString(this.font, "8001 后台网页渲染中…", px + 16, py + 16, 0xFFFFFFFF, false);
             }
             graphics.fill(px, py + ph, px + pw, py + ph + 20, 0xCC0D1015);
+            super.render(graphics, mouseX, mouseY, partialTick);
             graphics.drawString(this.font, pageTitle() + "　Esc 退出", px + 8, py + ph + 6, 0xFFB8C0CC, false);
             int bx = toBrowserX(mouseX);
             int by = toBrowserY(mouseY);
@@ -188,6 +223,9 @@ public class StaffTerminalScreen extends Screen implements MenuAccess<StaffTermi
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (super.mouseClicked(mouseX, mouseY, button)) {
+            return true;
+        }
         if (browser != null) {
             int bx = toBrowserX(mouseX);
             int by = toBrowserY(mouseY);
@@ -198,11 +236,14 @@ public class StaffTerminalScreen extends Screen implements MenuAccess<StaffTermi
                 return true;
             }
         }
-        return super.mouseClicked(mouseX, mouseY, button);
+        return false;
     }
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (super.mouseReleased(mouseX, mouseY, button)) {
+            return true;
+        }
         if (browser != null) {
             int bx = toBrowserX(mouseX);
             int by = toBrowserY(mouseY);
@@ -210,18 +251,21 @@ public class StaffTerminalScreen extends Screen implements MenuAccess<StaffTermi
             McefBridge.setFocus(browser, true);
             return true;
         }
-        return super.mouseReleased(mouseX, mouseY, button);
+        return false;
     }
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (super.mouseDragged(mouseX, mouseY, button, dragX, dragY)) {
+            return true;
+        }
         if (browser != null) {
             int bx = toBrowserX(mouseX);
             int by = toBrowserY(mouseY);
             if (bx >= 0 && by >= 0) McefBridge.mouseMove(browser, bx, by);
             return true;
         }
-        return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+        return false;
     }
 
     @Override

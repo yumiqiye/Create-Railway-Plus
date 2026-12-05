@@ -73,6 +73,10 @@ public final class RailwayStore {
         public int configVersion = 0;
         public String lastMessage = "";
         public long messageUntil = 0L;
+        /** #143 单向自由通行：不检票，仅允许沿闸机朝向(FACING)方向通过，反向拦截。 */
+        public boolean oneWay = false;
+        /** #142 席别限定：仅放行该席别车票；为空表示不限席别（如 商务座）。 */
+        public String requiredSeat = "";
     }
 
     public static final class VendorSetting {
@@ -185,6 +189,8 @@ public final class RailwayStore {
                 setting.showScanPreview = RailwayWeb.b(object, "showScanPreview", false);
                 setting.welcomeText = RailwayWeb.str(object, "welcomeText", "");
                 setting.configVersion = RailwayWeb.i(object, "configVersion", 0);
+                setting.oneWay = RailwayWeb.b(object, "oneWay", false);
+                setting.requiredSeat = RailwayWeb.str(object, "requiredSeat", "");
                 GATES.put(key, setting);
             }
             JsonObject vendors = root.has("vendors") ? root.getAsJsonObject("vendors") : new JsonObject();
@@ -235,6 +241,8 @@ public final class RailwayStore {
             object.addProperty("showScanPreview", entry.getValue().showScanPreview);
             object.addProperty("welcomeText", entry.getValue().welcomeText);
             object.addProperty("configVersion", entry.getValue().configVersion);
+            object.addProperty("oneWay", entry.getValue().oneWay);
+            object.addProperty("requiredSeat", entry.getValue().requiredSeat);
             gates.add(entry.getKey(), object);
         }
         root.add("gates", gates);

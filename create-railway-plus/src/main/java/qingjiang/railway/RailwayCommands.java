@@ -21,6 +21,8 @@ import net.minecraft.world.level.block.state.BlockState;
 import qingjiang.railway.block.GuideScreenBlockEntity;
 import qingjiang.railway.block.RailwayTvBlockEntity;
 import qingjiang.railway.block.VehicleDisplayBlockEntity;
+import qingjiang.railway.dispatch.DispatchService;
+import qingjiang.railway.item.IdCardItem;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -35,6 +37,7 @@ import java.util.UUID;
 /** /railway pay|print|voucher|status|admin station|stations|sync|buy */
 public final class RailwayCommands {
     private static final Map<UUID, PendingStation> PENDING = new HashMap<>();
+    private static final Map<UUID, String> CHAT_SESSION = new HashMap<>();
     private static List<String> stationCache = List.of();
     private static long stationCacheAt = 0L;
 
@@ -105,6 +108,15 @@ public final class RailwayCommands {
                                                                 StringArgumentType.getString(context, "date"),
                                                                 StringArgumentType.getString(context, "seatType"))))))))
                 .then(Commands.literal("status").executes(RailwayCommands::status))
+                .then(Commands.literal("help")
+                        .then(Commands.literal("chat")
+                                .executes(RailwayCommands::chatGreeting)
+                                .then(Commands.argument("message", StringArgumentType.greedyString())
+                                        .executes(RailwayCommands::chatAsk))))
+                .then(Commands.literal("idcard").executes(RailwayCommands::issueIdCard))
+                .then(Commands.literal("bind")
+                        .then(Commands.argument("code", StringArgumentType.word())
+                                .executes(RailwayCommands::bindAccount)))
                 .then(Commands.literal("dispatch")
                         .then(Commands.literal("history").executes(RailwayCommands::dispatchHistory))
                         .then(Commands.argument("message", StringArgumentType.greedyString())
@@ -150,6 +162,9 @@ public final class RailwayCommands {
                                         .then(Commands.argument("gateNo", StringArgumentType.string())
                                                 .executes(RailwayCommands::bindGate))))
                         .then(Commands.literal("sync").executes(RailwayCommands::syncAll))
+                        .then(Commands.literal("logs")
+                                .then(Commands.literal("on").executes(ctx -> setAdminNotify(ctx, true)))
+                                .then(Commands.literal("off").executes(ctx -> setAdminNotify(ctx, false))))
                         .then(Commands.literal("buy")
                                 .then(Commands.argument("player", EntityArgument.player())
                                         .then(Commands.argument("trainNo", StringArgumentType.word())
@@ -301,6 +316,21 @@ public final class RailwayCommands {
                     if (element.isJsonObject()) list.add(element.getAsJsonObject());
                 }
             }
+            // #128 自动识别背包身份证身份：只打印与本人身份匹配的乘车人，无需手输。
+            String[] own = readOwnIdentity(player);
+            if (!own[1].isBlank() || !own[0].isBlank()) {
+                List<JsonObject> matched = new ArrayList<>();
+                for (JsonObject p : list) {
+                    String pName = RailwayWeb.str(p, "name", RailwayWeb.str(order, "passengerName", ""));
+                    String pId = RailwayWeb.str(p, "idNo", RailwayWeb.str(order, "idNo", ""));
+                    if (sameIdentity(pId, pName, own[1], own[0])) matched.add(p);
+                }
+                if (matched.isEmpty()) {
+                    reply(player, "身份证与该订单乘车人不符，无法补打", ChatFormatting.RED);
+                    return 0;
+                }
+                list = matched;
+            }
             String orderId = RailwayWeb.str(order, "orderNo", orderNo);
             for (JsonObject p : list) {
                 String passengerName = RailwayWeb.str(p, "name", RailwayWeb.str(order, "passengerName", ""));
@@ -350,6 +380,32 @@ public final class RailwayCommands {
         ServerPlayer player = context.getSource().getPlayer();
         if (player == null) return 0;
         try {
+            // #128 自动识证：拉取订单与背包身份证比对，身份不符拒绝退票，无需手输。
+            JsonObject orderEnvelope = RailwayWeb.blockingGet("/railway/orders/" + ManualService.enc(orderNo), 3000);
+            JsonObject order = RailwayWeb.data(orderEnvelope);
+            String[] own = readOwnIdentity(player);
+            if (!own[1].isBlank()) {
+                JsonArray passengers = order.has("passengers") && order.get("passengers").isJsonArray()
+                        ? order.getAsJsonArray("passengers") : new JsonArray();
+                boolean match;
+                if (passengers.size() == 0) {
+                    match = sameIdentity(RailwayWeb.str(order, "idNo", ""),
+                            RailwayWeb.str(order, "passengerName", ""), own[1], own[0]);
+                } else {
+                    match = false;
+                    for (JsonElement element : passengers) {
+                        if (!element.isJsonObject()) continue;
+                        JsonObject p = element.getAsJsonObject();
+                        String pName = RailwayWeb.str(p, "name", RailwayWeb.str(order, "passengerName", ""));
+                        String pId = RailwayWeb.str(p, "idNo", RailwayWeb.str(order, "idNo", ""));
+                        if (sameIdentity(pId, pName, own[1], own[0])) { match = true; break; }
+                    }
+                }
+                if (!match) {
+                    reply(player, "身份证与订单乘车人不符，无法退票", ChatFormatting.RED);
+                    return 0;
+                }
+            }
             JsonObject envelope = RailwayWeb.blockingPost("/railway/orders/" + ManualService.enc(orderNo) + "/refund", new JsonObject(), 4000);
             JsonObject data = RailwayWeb.data(envelope);
             double amount = data.has("refundAmount") ? data.get("refundAmount").getAsDouble() : 0;
@@ -437,6 +493,60 @@ public final class RailwayCommands {
             reply(player, "读取车票失败：" + e.getMessage(), ChatFormatting.RED);
             return 0;
         }
+    }
+
+    /** #129 /railway idcard：花费 2 个货币单位办理一张身份证，自动写入游戏名与证件号。 */
+    private static int issueIdCard(CommandContext<CommandSourceStack> context) {
+        ServerPlayer player = context.getSource().getPlayer();
+        if (player == null) return 0;
+        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+            ItemStack stack = player.getInventory().getItem(i);
+            if (TicketNbt.isIdCard(stack)) {
+                reply(player, "你已持有身份证，无需重复办理", ChatFormatting.YELLOW);
+                return 0;
+            }
+        }
+        int costUnits = 2;
+        int need = RailwayCurrency.needFor(player, "", costUnits);
+        int have = RailwayCurrency.count(player);
+        if (have < need) {
+            reply(player, "办理身份证余额不足：需要 " + RailwayCurrency.label(need) + "，当前 "
+                    + RailwayCurrency.label(have), ChatFormatting.RED);
+            return 0;
+        }
+        RailwayCurrency.consume(player, need);
+        ItemStack card = new ItemStack(ModItems.ID_CARD.get());
+        TicketNbt.writeIdentity(card, player.getGameProfile().getName(),
+                IdCardItem.generateId(player.getUUID()));
+        give(player, card);
+        player.getInventory().setChanged();
+        reply(player, "身份证办理成功，已放入背包（费用 " + RailwayCurrency.label(need) + "）",
+                ChatFormatting.GREEN);
+        return 1;
+    }
+
+    /** #126 /railway bind <4位码>：凭网页注册生成的绑定码，把当前游戏名与 UUID 绑定到网页账号。 */
+    private static int bindAccount(CommandContext<CommandSourceStack> context) {
+        ServerPlayer player = context.getSource().getPlayer();
+        if (player == null) return 0;
+        String code = StringArgumentType.getString(context, "code").trim();
+        if (!code.matches("\\d{4}")) {
+            reply(player, "绑定码为 4 位数字，例如 9527", ChatFormatting.RED);
+            return 0;
+        }
+        JsonObject body = new JsonObject();
+        body.addProperty("code", code);
+        body.addProperty("minecraftName", player.getGameProfile().getName());
+        body.addProperty("minecraftUuid", player.getUUID().toString());
+        reply(player, "正在绑定账号，请稍候…", ChatFormatting.YELLOW);
+        RailwayWeb.postAsync("/public/auth/bind", body,
+                ok -> {
+                    JsonObject data = RailwayWeb.data(ok);
+                    String name = RailwayWeb.str(data, "minecraftName", player.getGameProfile().getName());
+                    reply(player, "绑定成功，游戏名：" + name, ChatFormatting.GREEN);
+                },
+                err -> reply(player, "绑定失败：" + err, ChatFormatting.RED));
+        return 1;
     }
 
     private static String orderLine(JsonObject order) {
@@ -531,6 +641,19 @@ public final class RailwayCommands {
         boolean nameOk = orderName.isBlank() || cardName.isBlank()
                 || orderName.trim().equalsIgnoreCase(cardName.trim());
         return idOk && nameOk;
+    }
+
+    /** #128 读取玩家背包身份证上的姓名与证件号；没有身份证时回退游戏名、证件号留空。 */
+    private static String[] readOwnIdentity(ServerPlayer player) {
+        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+            ItemStack stack = player.getInventory().getItem(i);
+            if (TicketNbt.isIdCard(stack)) {
+                String idNo = TicketNbt.idCardNumber(stack);
+                String name = TicketNbt.idCardName(stack);
+                if (!idNo.isBlank() || !name.isBlank()) return new String[]{name, idNo};
+            }
+        }
+        return new String[]{player.getGameProfile().getName(), ""};
     }
 
     private static void give(ServerPlayer player, ItemStack stack) {
@@ -1082,7 +1205,59 @@ public final class RailwayCommands {
         return trimmed;
     }
 
+    /** /railway admin logs on|off：开关调度事件向管理员聊天栏的推送，状态持久化。 */
+    private static int setAdminNotify(CommandContext<CommandSourceStack> context, boolean on) {
+        ServerPlayer player = context.getSource().getPlayer();
+        if (DispatchService.CONFIG != null) {
+            DispatchService.CONFIG.adminNotify = on;
+            DispatchService.CONFIG.save();
+        }
+        if (player != null) {
+            reply(player, on ? "管理员调度推送已开启" : "管理员调度推送已关闭",
+                    on ? ChatFormatting.GREEN : ChatFormatting.YELLOW);
+        }
+        return 1;
+    }
+
     private static void reply(ServerPlayer player, String text, ChatFormatting color) {
         player.displayClientMessage(Component.literal(text).withStyle(color), false);
+    }
+
+    /** #136 游戏内智能客服：首句固定问候；对话走 /public/chat，按玩家保留会话。 */
+    private static int chatGreeting(CommandContext<CommandSourceStack> context) {
+        ServerPlayer player = context.getSource().getPlayer();
+        if (player == null) return 0;
+        reply(player, "您好，请问有什么可以帮您？", ChatFormatting.AQUA);
+        return 1;
+    }
+
+    private static int chatAsk(CommandContext<CommandSourceStack> context) {
+        ServerPlayer player = context.getSource().getPlayer();
+        if (player == null) return 0;
+        String message = StringArgumentType.getString(context, "message").trim();
+        if (message.isEmpty()) {
+            reply(player, "您好，请问有什么可以帮您？", ChatFormatting.AQUA);
+            return 1;
+        }
+        try {
+            JsonObject body = new JsonObject();
+            body.addProperty("message", message);
+            body.addProperty("minecraftName", player.getGameProfile().getName());
+            body.addProperty("channel", "mod");
+            String sid = CHAT_SESSION.get(player.getUUID());
+            if (sid != null && !sid.isBlank()) body.addProperty("sessionId", sid);
+            JsonObject envelope = RailwayWeb.blockingPost("/public/chat", body, 4000);
+            JsonObject data = RailwayWeb.data(envelope);
+            String replyText = RailwayWeb.str(data, "reply", "抱歉，我暂时没理解您的问题。");
+            String newSid = RailwayWeb.str(data, "sessionId", "");
+            if (!newSid.isBlank()) CHAT_SESSION.put(player.getUUID(), newSid);
+            boolean escalated = RailwayWeb.b(data, "escalated", false);
+            reply(player, replyText, ChatFormatting.AQUA);
+            if (escalated) reply(player, "（已为您转接人工客服，请描述你的问题哦）", ChatFormatting.YELLOW);
+            return 1;
+        } catch (Exception e) {
+            reply(player, "客服暂时不可用：" + e.getMessage(), ChatFormatting.RED);
+            return 0;
+        }
     }
 }

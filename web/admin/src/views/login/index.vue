@@ -61,6 +61,14 @@
             </n-input>
           </n-form-item>
 
+          <!-- #127 hCaptcha 人机验证：后端未配置 siteKey/secret 时不渲染 -->
+          <n-form-item v-if="captchaEnabled">
+            <div ref="captchaRef" class="login-card__captcha" />
+            <div v-if="captchaFailed" class="login-card__captcha-tip">
+              人机验证组件加载失败，请检查网络后刷新页面
+            </div>
+          </n-form-item>
+
           <div class="login-card__row">
             <n-checkbox v-model:checked="rememberMe">{{ t('login.rememberMe') }}</n-checkbox>
             <a class="login-card__link" href="javascript:">{{ t('login.forgotPassword') }}</a>
@@ -116,6 +124,7 @@
   import { PageEnum } from '@/enums/pageEnum';
   import { websiteConfig } from '@/config/website.config';
   import { useUserStore } from '@/store/modules/user';
+  import { getCaptchaConfig, verifyCaptcha } from '@/api/system/captcha';
 
   interface FormState {
     username: string;
@@ -149,6 +158,64 @@
   const rememberMe = ref(true);
   const currentYear = new Date().getFullYear();
 
+  // #127 hCaptcha 状态
+  const captchaRef = ref<HTMLElement | null>(null);
+  const captchaEnabled = ref(false);
+  const captchaSiteKey = ref('');
+  const captchaToken = ref('');
+  const captchaFailed = ref(false);
+
+  function loadHcaptchaScript(): Promise<any> {
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector<HTMLScriptElement>('script[data-hcaptcha]');
+      if (existing) {
+        if ((window as any).hcaptcha) return resolve((window as any).hcaptcha);
+        existing.addEventListener('load', () => resolve((window as any).hcaptcha));
+        existing.addEventListener('error', () => reject(new Error('hcaptcha script error')));
+        return;
+      }
+      const script = document.createElement('script');
+      script.dataset.hcaptcha = 'true';
+      script.src = 'https://js.hcaptcha.com/1/api.js?render=explicit&hl=zh-CN';
+      script.async = true;
+      script.onload = () => resolve((window as any).hcaptcha);
+      script.onerror = () => reject(new Error('hcaptcha script error'));
+      document.head.appendChild(script);
+    });
+  }
+
+  async function initCaptcha() {
+    const cfg = await getCaptchaConfig();
+    if (!cfg.enabled) return;
+    captchaEnabled.value = true;
+    captchaSiteKey.value = cfg.siteKey;
+    try {
+      const hcaptcha = await loadHcaptchaScript();
+      if (!hcaptcha || !captchaRef.value) return;
+      hcaptcha.render(captchaRef.value, {
+        sitekey: captchaSiteKey.value,
+        hl: 'zh-CN',
+        callback: async (response: string) => {
+          try {
+            captchaToken.value = await verifyCaptcha(response);
+          } catch (err: any) {
+            captchaToken.value = '';
+            message.error(err?.message || '人机验证失败，请重试');
+          }
+        },
+        'error-callback': () => {
+          captchaToken.value = '';
+          captchaFailed.value = true;
+        },
+        'expired-callback': () => {
+          captchaToken.value = '';
+        },
+      });
+    } catch {
+      captchaFailed.value = true;
+    }
+  }
+
   const formInline = reactive<FormState>({
     username: 'admin',
     password: '123456',
@@ -178,12 +245,18 @@
       return;
     }
 
+    if (captchaEnabled.value && !captchaToken.value) {
+      message.warning('请先完成人机验证');
+      return;
+    }
+
     loading.value = true;
     message.loading(t('login.loggingIn'));
     try {
-      const { code, message: msg } = await userStore.login({
+      const { code, message: msg }: any = await userStore.login({
         username: formInline.username,
         password: formInline.password,
+        captchaToken: captchaToken.value || undefined,
       });
       if (code === ResultEnum.SUCCESS) {
         const toPath = decodeURIComponent((route.query?.redirect as string) || '/');
@@ -202,6 +275,7 @@
 
   onMounted(() => {
     usernameRef.value?.focus();
+    initCaptcha();
   });
 </script>
 
@@ -313,6 +387,20 @@
       align-items: center;
       justify-content: space-between;
       margin: 4px 0 20px;
+    }
+
+    &__captcha {
+      display: flex;
+      justify-content: center;
+      margin: 4px 0 8px;
+      min-height: 78px;
+    }
+
+    &__captcha-tip {
+      width: 100%;
+      font-size: 13px;
+      color: #d9534f;
+      text-align: center;
     }
 
     &__link {

@@ -14,6 +14,9 @@ const LAYOUTS = {
   商务座: { letters: ['A', 'C', 'F'], rowsPerCar: 8 },
   一等座: { letters: ['A', 'C', 'D', 'F'], rowsPerCar: 13 },
   二等座: { letters: ['A', 'B', 'C', 'D', 'F'], rowsPerCar: 20 },
+  硬座: { letters: ['A', 'B', 'C', 'D', 'F'], rowsPerCar: 20 },
+  硬卧: { letters: ['上', '中', '下'], rowsPerCar: 20, sleeper: true },
+  软卧: { letters: ['上', '下'], rowsPerCar: 20, sleeper: true },
   无座: { letters: ['A'], rowsPerCar: 100 },
 };
 
@@ -62,8 +65,31 @@ function layoutOf(seatType) {
   return LAYOUTS[seatType] || LAYOUTS['二等座'];
 }
 
-function labelOf(seatType, index) {
-  const layout = layoutOf(seatType);
+/**
+ * 解析某席别的实际布局：默认布局可被该车次席别配置覆盖。
+ * seat.letters 列字母/铺层（数组或逗号分隔）；seat.rowsPerCar 每车厢排数；
+ * seat.deck 卧铺层数：'三'=上中下，'二'=上下。
+ */
+function resolveLayout(seatType, seat) {
+  const base = layoutOf(seatType);
+  const layout = { letters: Array.isArray(base.letters) ? base.letters.slice() : ['A'], rowsPerCar: base.rowsPerCar, sleeper: Boolean(base.sleeper) };
+  if (seat && typeof seat === 'object') {
+    if (Array.isArray(seat.letters) && seat.letters.length) {
+      layout.letters = seat.letters.map((x) => String(x).trim()).filter(Boolean).slice(0, 6);
+    } else if (typeof seat.letters === 'string' && seat.letters.trim()) {
+      layout.letters = seat.letters.split(/[,，、\s]+/).filter(Boolean).slice(0, 6);
+    }
+    const rpc = Number(seat.rowsPerCar);
+    if (Number.isInteger(rpc) && rpc > 0 && rpc <= 200) layout.rowsPerCar = rpc;
+    if (seat.deck === '二') layout.letters = ['上', '下'];
+    else if (seat.deck === '三') layout.letters = ['上', '中', '下'];
+  }
+  if (!layout.letters.length) layout.letters = ['A'];
+  return layout;
+}
+
+function labelOf(seatType, index, seat) {
+  const layout = resolveLayout(seatType, seat);
   const perCar = layout.letters.length * layout.rowsPerCar;
   const car = Math.floor(index / perCar) + 1;
   const inCar = index % perCar;
@@ -76,8 +102,8 @@ function labelOf(seatType, index) {
  * 返回 { seats: [{index,label}], bitmap }
  * 优先同一排连续空位；不足时按同车厢连续空位兜底。
  */
-function allocateSeats(seatType, capacity, bitmap, count) {
-  const layout = layoutOf(seatType);
+function allocateSeats(seatType, capacity, bitmap, count, seat) {
+  const layout = resolveLayout(seatType, seat);
   const perRow = layout.letters.length;
   const total = Math.max(0, Number(capacity) || 0);
   const want = Math.max(0, Number(count) || 0);
@@ -98,7 +124,7 @@ function allocateSeats(seatType, capacity, bitmap, count) {
         if (contiguous) {
           for (const index of candidate) {
             bitmap.set(index);
-            picked.push({ index, label: labelOf(seatType, index) });
+            picked.push({ index, label: labelOf(seatType, index, seat) });
           }
           return { seats: picked, bitmap };
         }
@@ -119,7 +145,7 @@ function allocateSeats(seatType, capacity, bitmap, count) {
           for (let i = 0; i < want; i += 1) {
             const seatIndex = runStart + i;
             bitmap.set(seatIndex);
-            picked.push({ index: seatIndex, label: labelOf(seatType, seatIndex) });
+            picked.push({ index: seatIndex, label: labelOf(seatType, seatIndex, seat) });
           }
           return { seats: picked, bitmap };
         }
@@ -132,7 +158,7 @@ function allocateSeats(seatType, capacity, bitmap, count) {
   for (let index = 0; index < total && picked.length < want; index += 1) {
     if (!bitmap.has(index)) {
       bitmap.set(index);
-      picked.push({ index, label: labelOf(seatType, index) });
+      picked.push({ index, label: labelOf(seatType, index, seat) });
     }
   }
   return { seats: picked, bitmap };
@@ -151,4 +177,4 @@ function bitmapFromOrders(orders, trainId, date, seatType, capacity) {
   return bitmap;
 }
 
-module.exports = { SeatBitmap, allocateSeats, bitmapFromOrders, labelOf, layoutOf };
+module.exports = { SeatBitmap, allocateSeats, bitmapFromOrders, labelOf, layoutOf, resolveLayout };

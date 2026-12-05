@@ -229,9 +229,11 @@ function accountOf(db, req) {
 
 function permissionsForRole(role) {
   const labels = {
+    ticket_wizard: '配置向导',
     ticket_overview: '总览',
     ticket_cities: '城市管理',
     ticket_stations: '车站管理',
+    ticket_vehicles: '车辆配置',
     ticket_trains: '车次管理',
     ticket_tickets: '车票管理',
     ticket_checkin: '检票管理',
@@ -239,6 +241,8 @@ function permissionsForRole(role) {
     ticket_blacklist: '乘车人黑名单',
     ticket_metro: '地铁票卡',
     ticket_alerts: '告警中心',
+    ticket_chat: '客服会话',
+    ticket_dispatch: '调度台',
     ticket_reports: '运营报表',
     ticket_settings: '系统设置',
     ticket_logs: '日志管理',
@@ -256,8 +260,10 @@ function permissionsForRole(role) {
     role === 'admin'
       ? Object.keys(labels)
       : role === 'operator'
-        ? ['ticket_overview', 'ticket_orders', 'ticket_orders_manage', 'ticket_sales', 'ticket_about']
-        : ['ticket_overview', 'ticket_orders', 'ticket_checkin', 'ticket_alerts', 'ticket_about'];
+        // #138 购票账号：仅购票/售票与查看订单，不参与检票、订单处理与退票
+        ? ['ticket_overview', 'ticket_orders', 'ticket_sales', 'ticket_chat', 'ticket_about']
+        // #138 检票账号：仅检票与告警，不参与售票
+        : ['ticket_overview', 'ticket_orders', 'ticket_checkin', 'ticket_alerts', 'ticket_chat', 'ticket_about'];
   return allowed.map((value) => ({ label: labels[value], value }));
 }
 
@@ -291,6 +297,8 @@ function captchaValid(req) {
 }
 
 function requireCaptcha(res, req) {
+  // 未在配置中填写 siteKey/secret 时，视为未启用人机验证，直接放行
+  if (!hcaptchaEnabled) return true;
   if (captchaValid(req)) return true;
   fail(res, 400, '请先完成 hCaptcha 人机验证');
   return false;
@@ -984,6 +992,15 @@ function newId(prefix) {
   return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
 
+/** #126 生成不重复的 4 位游戏内绑定码。 */
+function genBindCode(db) {
+  let code;
+  do {
+    code = String(Math.floor(1000 + Math.random() * 9000));
+  } while (db.users.some((u) => u.bindCode === code));
+  return code;
+}
+
 function genOrderNo() {
   const d = new Date();
   const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
@@ -1013,6 +1030,10 @@ function findStation(db, id) {
 
 function findCity(db, id) {
   return db.cities.find((c) => c.id === id);
+}
+
+function findBureau(db, id) {
+  return (db.bureaus || []).find((b) => b.id === id);
 }
 
 function orderHoldsSeat(order) {
@@ -1052,16 +1073,16 @@ function assignSeatsToPassengers(db, train, date, seatType, passengers, preferre
     : [];
   const uniqWanted = [...new Set(wanted)];
   if (uniqWanted.some((index) => bitmap.has(index))) {
-    return { error: `所选座位已被占用：${uniqWanted.filter((i) => bitmap.has(i)).map((i) => labelOf(seatType, i)).join('、')}` };
+    return { error: `所选座位已被占用：${uniqWanted.filter((i) => bitmap.has(i)).map((i) => labelOf(seatType, i, seat)).join('、')}` };
   }
   if (uniqWanted.length > passengers.length) {
     return { error: '选择的座位数量不能超过乘客人数' };
   }
-  const picked = uniqWanted.map((index) => ({ index, label: labelOf(seatType, index) }));
+  const picked = uniqWanted.map((index) => ({ index, label: labelOf(seatType, index, seat) }));
   uniqWanted.forEach((index) => bitmap.set(index));
   const restCount = passengers.length - picked.length;
   if (restCount > 0) {
-    const result = allocateSeats(seatType, capacity, bitmap, restCount);
+    const result = allocateSeats(seatType, capacity, bitmap, restCount, seat);
     if (result.seats.length < restCount) {
       return { error: `该车次 ${seatType} 可用座位不足` };
     }
@@ -1100,6 +1121,9 @@ function seatAvailability(db, train, date) {
       capacity: s.total,
       sold,
       remaining: Math.max(0, total - sold),
+      letters: s.letters,
+      rowsPerCar: s.rowsPerCar,
+      deck: s.deck,
     };
   });
   return seats;
@@ -1507,12 +1531,58 @@ function railwayQuoteFare(db, fromStationId, toStationId) {
   return railwaySegmentFare(db, fromStationId, toStationId);
 }
 
-/** 席别倍率：以二等座为基准，一等座 ×1.5，商务座 ×2。 */
-function railwaySeatMultiplier(seatType) {
+/** 席别倍率：以二等座为基准，默认一等座 ×1.5，商务座 ×2；可在后台 settings.seatMultipliers 覆盖。 */
+function railwaySeatMultiplier(db, seatType) {
   const type = String(seatType || '').trim();
+  const overrides = (db.settings && db.settings.seatMultipliers) || {};
+  const configured = Number(overrides[type]);
+  if (Number.isFinite(configured) && configured > 0) return configured;
   if (type === '商务座') return 2;
   if (type === '一等座') return 1.5;
   return 1;
+}
+
+/* ---------------- #136 智能客服（规则应答 + 情绪转人工） ---------------- */
+const CHAT_ANGRY_WORDS = ['投诉', '生气', '气死', '骗子', '报警', '差评', '垃圾', '维权', '举报', '恶心', '坑爹', '态度差', '12315', '不退'];
+const CHAT_INTENTS = [
+  { keys: ['退票', '退款', '退钱'], reply: '退票可在订单详情点击「退票」，发车前按阶梯收取手续费；如需协助，请提供订单号。' },
+  { keys: ['改签', '换票', '改期'], reply: '改签可在订单详情点击「改签」，开车前办理，票价多退少补。' },
+  { keys: ['检票', '进站', '闸机', '上车', '候车'], reply: '请持本人有效车票在开车前 30 分钟到对应检票口检票进站，候车请留意车站广播。' },
+  { keys: ['时刻', '几点', '到站', '发车时间', '车次'], reply: '可在购票机或购票页面查询车次时刻、经停站与预计到站时间。' },
+  { keys: ['票价', '多少钱', '价格', '费用'], reply: '票价按里程与席别计算，商务座、一等座有相应倍率，以下单页面显示为准。' },
+  { keys: ['身份', '证件', '身份证', '实名'], reply: '请使用本人有效身份证件购票乘车，票面身份信息需与证件一致。' },
+  { keys: ['绑定', '游戏', '账号', '绑定码', 'bind'], reply: '在游戏内输入 /railway bind <4 位绑定码> 即可把游戏角色与账号绑定。' },
+  { keys: ['地铁', '储值卡', '公交卡'], reply: '地铁储值卡可在车站 POS 或售票机充值、刷卡进出站。' },
+];
+
+function ruleChatReply(text) {
+  const t = String(text || '').trim();
+  if (!t) return { reply: '您好，请问有什么可以帮您？', escalated: false };
+  if (/转人工|人工客服|人工服务/.test(t)) return { reply: '好的，已为您转接人工客服，请描述你的问题哦。', escalated: true };
+  if (CHAT_ANGRY_WORDS.some((w) => t.includes(w))) {
+    return { reply: '很抱歉给您带来不好的体验，已为您转接人工客服，请描述你的问题哦。', escalated: true };
+  }
+  for (const intent of CHAT_INTENTS) {
+    if (intent.keys.some((w) => t.includes(w))) return { reply: intent.reply, escalated: false };
+  }
+  return { reply: '抱歉，我暂时没理解您的问题。您可以描述一下车次、订单号或遇到的情况；若需要人工协助，请说「转人工」。', escalated: false };
+}
+
+function chatSession(db, sessionId, meta) {
+  let s = (db.chatSessions || []).find((x) => x.sessionId === sessionId);
+  if (!s) {
+    s = {
+      id: newId('c'),
+      sessionId,
+      messages: [],
+      escalated: false,
+      meta: meta || {},
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    db.chatSessions.push(s);
+  }
+  return s;
 }
 
 /**
@@ -1548,7 +1618,7 @@ function railwayRouteFare(db, train, fromStationId, toStationId, seatType) {
       base = manualPrice * Math.min(1, segmentCount / totalSegments);
     }
   }
-  const priced = Math.round(Math.round(base) * railwaySeatMultiplier(seatType));
+  const priced = Math.round(Math.round(base) * railwaySeatMultiplier(db, seatType));
   return Math.max(floor, priced);
 }
 
@@ -1897,6 +1967,7 @@ function trainView(db, train, date) {
     price: railwayRouteFare(db, train, train.fromStationId, train.toStationId, s.type),
   }));
   const runtime = trainRuntime(train, date);
+  const bureau = (db.bureaus || []).find((b) => b.id === train.bureauId) || null;
   return {
     id: train.id,
     trainNo: train.trainNo,
@@ -1933,6 +2004,8 @@ function trainView(db, train, date) {
     runtimeOverridden: runtime.overridden,
     runtimeByDate: train.runtimeByDate || {},
     landmarkColor: train.landmarkColor || '',
+    bureauId: train.bureauId || '',
+    bureauName: bureau ? bureau.name : '',
     stops: trainStops(db, train),
     seats,
     totalRemaining: seats.reduce((s, x) => s + x.remaining, 0),
@@ -2543,7 +2616,7 @@ async function route(req, res, pathname, query) {
       const bitmap = bitmapFromOrders(db.orders, train.id, date, seatType, capacity);
       const list = [];
       for (let index = 0; index < capacity && list.length < 300; index += 1) {
-        if (!bitmap.has(index)) list.push({ index, label: labelOf(seatType, index) });
+        if (!bitmap.has(index)) list.push({ index, label: labelOf(seatType, index, seat) });
       }
       return ok(res, {
         trainId: train.id,
@@ -2698,11 +2771,24 @@ async function route(req, res, pathname, query) {
       const keyword = String(listQuery.get('keyword') || '').trim().toLowerCase();
       const playerName = String(listQuery.get('player') || '').trim();
       const status = String(listQuery.get('status') || '').trim();
+      const trainNo = String(listQuery.get('trainNo') || '').trim();
+      const date = String(listQuery.get('date') || '').trim();
+      const seatType = String(listQuery.get('seatType') || '').trim();
+      const from = String(listQuery.get('from') || '').trim().toLowerCase();
+      const to = String(listQuery.get('to') || '').trim().toLowerCase();
       const limit = Math.min(200, Math.max(1, Number(listQuery.get('limit') || 100)));
       const orders = (db.orders || [])
         .filter((o) => {
           if (status && o.status !== status) return false;
           if (playerName && String((o.passengers || [])[0]?.name || o.contactName || '') !== playerName) return false;
+          if (trainNo && String(o.trainNo || '').toUpperCase() !== trainNo.toUpperCase()) return false;
+          if (date && String(o.date || '') !== date) return false;
+          if (seatType) {
+            const inSeats = (o.passengers || []).some((p) => String(p.seatType || o.seatType || '') === seatType);
+            if (!inSeats && String(o.seatType || '') !== seatType) return false;
+          }
+          if (from && !String(o.fromStationName || '').toLowerCase().includes(from)) return false;
+          if (to && !String(o.toStationName || '').toLowerCase().includes(to)) return false;
           if (!keyword) return true;
           const passenger = (o.passengers || [])[0] || {};
           return [o.orderNo, passenger.idNo, passenger.name, o.contactName, o.trainNo]
@@ -3544,6 +3630,47 @@ async function route(req, res, pathname, query) {
     return ok(res, buildScreenData(db, String(query.stationId || ''), date));
   }
 
+  /* ===== #136 客服会话（后台查看 / 人工回复） ===== */
+  if (root === 'chat') {
+    if (!requireAccountRole(db, res, req, ['admin', 'operator', 'inspector'])) return;
+    if (method === 'GET' && !second) {
+      const sessions = (db.chatSessions || [])
+        .slice()
+        .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+        .slice(0, 200)
+        .map((s) => ({
+          id: s.id,
+          sessionId: s.sessionId,
+          escalated: Boolean(s.escalated),
+          meta: s.meta || {},
+          updatedAt: s.updatedAt,
+          createdAt: s.createdAt,
+          messageCount: (s.messages || []).length,
+          lastMessage: (s.messages || []).slice(-1)[0] || null,
+        }));
+      return ok(res, sessions);
+    }
+    if (method === 'GET' && second) {
+      const s = (db.chatSessions || []).find((x) => x.id === second || x.sessionId === second);
+      if (!s) return fail(res, 404, '会话不存在');
+      return ok(res, s);
+    }
+    if (method === 'POST' && third === 'reply') {
+      const s = (db.chatSessions || []).find((x) => x.id === second || x.sessionId === second);
+      if (!s) return fail(res, 404, '会话不存在');
+      const body = await readBody(req);
+      const text = String(body.text || body.reply || '').trim().slice(0, 200);
+      if (!text) return fail(res, 400, '回复内容不能为空');
+      s.messages.push({ role: 'agent', text, at: new Date().toISOString() });
+      s.escalated = false;
+      s.updatedAt = new Date().toISOString();
+      if (s.messages.length > 100) s.messages.splice(0, s.messages.length - 100);
+      saveDB();
+      return ok(res, s, '已回复');
+    }
+    return fail(res, 405, '不支持的请求方法');
+  }
+
   /* ===== 告警中心 ===== */
   if (root === 'alerts') {
     if (method === 'GET' && !second) {
@@ -3681,7 +3808,11 @@ async function route(req, res, pathname, query) {
       if (query.keyword) {
         const kw = String(query.keyword).trim().toLowerCase();
         list = list.filter(
-          (s) => s.name.toLowerCase().includes(kw) || s.code.toLowerCase().includes(kw) || s.cityName.includes(kw)
+          (s) =>
+            s.name.toLowerCase().includes(kw) ||
+            s.code.toLowerCase().includes(kw) ||
+            s.cityName.includes(kw) ||
+            String(s.groupName || '').toLowerCase().includes(kw)
         );
       }
       return ok(res, list);
@@ -3705,6 +3836,7 @@ async function route(req, res, pathname, query) {
         status: ['maintenance', 'disabled'].includes(String(body.status)) ? String(body.status) : 'normal',
         gateCount: Math.max(1, Math.min(99, Number(body.gateCount) || 1)),
         platformCount: Math.max(1, Math.min(99, Number(body.platformCount) || 1)),
+        groupName: String(body.groupName || '').trim().slice(0, 20),
         address: String(body.address || '').slice(0, 80),
       };
       db.stations.push(station);
@@ -3738,6 +3870,7 @@ async function route(req, res, pathname, query) {
         }
         if (body.gateCount !== undefined) station.gateCount = Math.max(1, Math.min(99, Number(body.gateCount) || 1));
         if (body.platformCount !== undefined) station.platformCount = Math.max(1, Math.min(99, Number(body.platformCount) || 1));
+        if (body.groupName !== undefined) station.groupName = String(body.groupName || '').trim().slice(0, 20);
         if (body.address !== undefined) station.address = String(body.address).slice(0, 80);
         saveDB();
         return ok(res, station, '更新车站成功');
@@ -3748,6 +3881,93 @@ async function route(req, res, pathname, query) {
         db.stations = db.stations.filter((s) => s.id !== station.id);
         saveDB();
         return ok(res, null, '删除车站成功');
+      }
+    }
+    return fail(res, 405, '不支持的请求方法');
+  }
+
+  /* ===== 车辆 / 车组档案 ===== */
+  if (root === 'vehicles') {
+    if (['POST', 'PUT', 'DELETE'].includes(method) && !requireAccountRole(db, res, req, ['admin'])) return;
+    const VEHICLE_TYPES = ['动车组', '普速列车', '地铁列车', '货车'];
+    const VEHICLE_STATUS = ['active', 'standby', 'maintenance', 'retired'];
+    if (method === 'GET' && !second) {
+      let list = (db.vehicles || []).map((v) => {
+        const bureau = findBureau(db, v.bureauId) || {};
+        return { ...v, bureauName: bureau.name || '-', bureauShortName: bureau.shortName || '' };
+      });
+      if (query.bureauId) list = list.filter((v) => v.bureauId === query.bureauId);
+      if (query.status) list = list.filter((v) => v.status === query.status);
+      if (query.type) list = list.filter((v) => v.type === query.type);
+      if (query.keyword) {
+        const kw = String(query.keyword).trim().toLowerCase();
+        list = list.filter(
+          (v) => v.code.toLowerCase().includes(kw) || v.name.toLowerCase().includes(kw) || (v.line || '').toLowerCase().includes(kw)
+        );
+      }
+      list.sort((a, b) => a.code.localeCompare(b.code));
+      return ok(res, list);
+    }
+    if (method === 'POST' && !second) {
+      const body = await readBody(req);
+      const code = String(body.code || '').trim().toUpperCase();
+      const name = String(body.name || '').trim();
+      if (!code) return fail(res, 400, '车组编号不能为空');
+      if (!name) return fail(res, 400, '车型名称不能为空');
+      if ((db.vehicles || []).some((v) => v.code === code)) return fail(res, 400, '该车组编号已存在');
+      const bureauId = String(body.bureauId || '').trim();
+      if (bureauId && !findBureau(db, bureauId)) return fail(res, 400, '担当局不存在');
+      const vehicle = {
+        id: newId('v'),
+        code,
+        name,
+        type: VEHICLE_TYPES.includes(String(body.type)) ? String(body.type) : '动车组',
+        cars: Math.max(0, Math.min(999, Number(body.cars) || 0)),
+        seats: Math.max(0, Math.min(99999, Number(body.seats) || 0)),
+        bureauId,
+        line: String(body.line || '').trim().slice(0, 40),
+        status: VEHICLE_STATUS.includes(String(body.status)) ? String(body.status) : 'active',
+        remark: String(body.remark || '').slice(0, 120),
+        createdAt: new Date().toISOString(),
+      };
+      db.vehicles.push(vehicle);
+      saveDB();
+      return ok(res, vehicle, '新增车辆成功');
+    }
+    if (second) {
+      const vehicle = (db.vehicles || []).find((v) => v.id === second);
+      if (!vehicle) return fail(res, 404, '车辆不存在');
+      if (method === 'PUT') {
+        const body = await readBody(req);
+        if (body.code !== undefined) {
+          const code = String(body.code).trim().toUpperCase();
+          if (!code) return fail(res, 400, '车组编号不能为空');
+          if ((db.vehicles || []).some((v) => v.id !== vehicle.id && v.code === code)) return fail(res, 400, '该车组编号已存在');
+          vehicle.code = code;
+        }
+        if (body.name !== undefined) {
+          const name = String(body.name).trim();
+          if (!name) return fail(res, 400, '车型名称不能为空');
+          vehicle.name = name;
+        }
+        if (body.type !== undefined) vehicle.type = VEHICLE_TYPES.includes(String(body.type)) ? String(body.type) : vehicle.type;
+        if (body.cars !== undefined) vehicle.cars = Math.max(0, Math.min(999, Number(body.cars) || 0));
+        if (body.seats !== undefined) vehicle.seats = Math.max(0, Math.min(99999, Number(body.seats) || 0));
+        if (body.bureauId !== undefined) {
+          const bureauId = String(body.bureauId || '').trim();
+          if (bureauId && !findBureau(db, bureauId)) return fail(res, 400, '担当局不存在');
+          vehicle.bureauId = bureauId;
+        }
+        if (body.line !== undefined) vehicle.line = String(body.line).trim().slice(0, 40);
+        if (body.status !== undefined) vehicle.status = VEHICLE_STATUS.includes(String(body.status)) ? String(body.status) : vehicle.status;
+        if (body.remark !== undefined) vehicle.remark = String(body.remark).slice(0, 120);
+        saveDB();
+        return ok(res, vehicle, '更新车辆成功');
+      }
+      if (method === 'DELETE') {
+        db.vehicles = (db.vehicles || []).filter((v) => v.id !== vehicle.id);
+        saveDB();
+        return ok(res, null, '删除车辆成功');
       }
     }
     return fail(res, 405, '不支持的请求方法');
@@ -3816,6 +4036,12 @@ async function route(req, res, pathname, query) {
         runtimeNote: '',
         runtimeByDate: {},
         seats: seats.list,
+        // #148 铁路局：后台手动选择，留空时归属默认铁路局
+        bureauId: String(
+          body.bureauId && (db.bureaus || []).some((b) => b.id === body.bureauId)
+            ? body.bureauId
+            : ((db.bureaus || [])[0] || {}).id || ''
+        ),
       };
       if (body.runtimeDate !== undefined) {
         const runtimeDate = String(body.runtimeDate || '');
@@ -3871,6 +4097,11 @@ async function route(req, res, pathname, query) {
           train.trainNo = trainNo;
         }
         if (body.type !== undefined) train.type = String(body.type).trim() || train.type;
+        if (body.bureauId !== undefined) {
+          const bid = String(body.bureauId).trim();
+          if (bid && !(db.bureaus || []).some((b) => b.id === bid)) return fail(res, 400, '所属铁路局不存在');
+          train.bureauId = bid || ((db.bureaus || [])[0] || {}).id || '';
+        }
         if (body.fromStationId !== undefined) {
           if (!findStation(db, body.fromStationId)) return fail(res, 400, '出发站不存在');
           train.fromStationId = String(body.fromStationId);
@@ -4167,6 +4398,16 @@ async function route(req, res, pathname, query) {
         if (!Number.isFinite(v) || v < 1 || v > 999) return fail(res, 400, '最高票价需在 1~999 绿宝石之间');
         next.maxFare = v;
       }
+      if (body.seatMultipliers !== undefined) {
+        if (!body.seatMultipliers || typeof body.seatMultipliers !== 'object') return fail(res, 400, '席别倍率需为对象');
+        const merged = { ...(next.seatMultipliers || {}) };
+        for (const [type, raw] of Object.entries(body.seatMultipliers)) {
+          const v = Number(raw);
+          if (!type.trim() || !Number.isFinite(v) || v < 0.5 || v > 5) return fail(res, 400, `席别「${type}」倍率需在 0.5~5 之间`);
+          merged[String(type).trim()] = v;
+        }
+        next.seatMultipliers = merged;
+      }
       if (body.highspeedSpeedKmh !== undefined) {
         const v = Number(body.highspeedSpeedKmh);
         if (!Number.isFinite(v) || v < 1 || v > 300) return fail(res, 400, '高速/普速平均速度需在 1~300 km/h 之间');
@@ -4408,6 +4649,7 @@ async function route(req, res, pathname, query) {
     }
     if (method === 'POST' && second === 'login') {
       const body = await readBody(req);
+      if (!requireCaptcha(res, req)) return;
       const username = String(body.username || '').trim();
       const password = String(body.password || '');
       const account = db.accounts.find((a) => a.username === username);
@@ -5036,6 +5278,25 @@ async function route(req, res, pathname, query) {
       return fail(res, 405, '不支持的请求方法');
     }
 
+    /* #136 智能客服：规则应答 + 情绪/关键词转人工，会话留档供后台接入 */
+    if (second === 'chat' && method === 'POST') {
+      const body = await readBody(req);
+      const sessionId = String(body.sessionId || body.session || '').trim() || newId('chat');
+      const message = String(body.message || body.text || '').trim().slice(0, 200);
+      const session = chatSession(db, sessionId, {
+        minecraftName: String(body.minecraftName || body.name || '').trim(),
+        channel: String(body.channel || 'web').trim() || 'web',
+      });
+      if (message) session.messages.push({ role: 'user', text: message, at: new Date().toISOString() });
+      const { reply, escalated } = ruleChatReply(message);
+      if (escalated) session.escalated = true;
+      session.messages.push({ role: 'assistant', text: reply, escalated, at: new Date().toISOString() });
+      session.updatedAt = new Date().toISOString();
+      if (session.messages.length > 100) session.messages.splice(0, session.messages.length - 100);
+      saveDB();
+      return ok(res, { sessionId, reply, escalated });
+    }
+
     /* 注册 / 登录 / 当前用户 */
     if (second === 'auth') {
       if (method === 'POST' && third === 'register') {
@@ -5048,17 +5309,22 @@ async function route(req, res, pathname, query) {
         if (!/^[\u4e00-\u9fa5a-zA-Z·]{2,20}$/.test(name)) return fail(res, 400, '姓名不合法');
         if (password.length < 6 || password.length > 32) return fail(res, 400, '密码长度需为 6~32 位');
         if (db.users.some((u) => u.phone === phone)) return fail(res, 400, '该手机号已注册，请直接登录');
+        const bindCode = genBindCode(db);
         const user = {
           id: newId('u'),
           phone,
           name,
           password: hashPassword(password),
+          // #126 游戏内绑定：首次注册生成 4 位绑定码，/railway bind 绑定游戏名后回填
+          bindCode,
+          minecraftName: '',
+          minecraftUuid: '',
           createdAt: new Date().toISOString(),
         };
         db.users.push(user);
         saveDB();
         const token = issueToken(userTokens, user.id);
-        return ok(res, { token, user: { id: user.id, phone: user.phone, name: user.name, faceEnrolled: !!user.faceDescriptor } }, '注册成功');
+        return ok(res, { token, user: { id: user.id, phone: user.phone, name: user.name, bindCode, faceEnrolled: !!user.faceDescriptor } }, '注册成功');
       }
       if (method === 'POST' && third === 'login') {
         if (!requireCaptcha(res, req)) return;
@@ -5070,10 +5336,24 @@ async function route(req, res, pathname, query) {
         const token = issueToken(userTokens, user.id);
         return ok(res, { token, user: { id: user.id, phone: user.phone, name: user.name, faceEnrolled: !!user.faceDescriptor } }, '登录成功');
       }
+      if (method === 'POST' && third === 'bind') {
+        // #126 游戏内 /railway bind <码>：凭 4 位绑定码回填游戏名与 UUID，无需网页登录态
+        const body = await readBody(req);
+        const code = String(body.code || body.bindCode || '').trim();
+        const mcName = String(body.minecraftName || body.name || '').trim();
+        const mcUuid = String(body.minecraftUuid || body.uuid || '').trim();
+        const user = db.users.find((u) => u.bindCode === code);
+        if (!user) return fail(res, 400, '绑定码无效，请核对后重试');
+        if (!mcName) return fail(res, 400, '缺少游戏名');
+        user.minecraftName = mcName;
+        user.minecraftUuid = mcUuid;
+        saveDB();
+        return ok(res, { user: { id: user.id, name: user.name, minecraftName: user.minecraftName } }, '绑定成功');
+      }
       if (method === 'GET' && third === 'me') {
         const user = requireUser(db, res, req);
         if (!user) return;
-        return ok(res, { id: user.id, phone: user.phone, name: user.name, faceEnrolled: !!user.faceDescriptor });
+        return ok(res, { id: user.id, phone: user.phone, name: user.name, bindCode: user.bindCode || '', minecraftName: user.minecraftName || '', faceEnrolled: !!user.faceDescriptor });
       }
       if (method === 'POST' && third === 'logout') {
         const token = readToken(req);
@@ -6161,6 +6441,11 @@ function normalizeSeats(input) {  if (!Array.isArray(input) || input.length === 
   const allowed = ['商务座', '一等座', '二等座', '硬卧', '软卧', '硬座', '无座'];
   const types = new Set();
   const list = [];
+  const parseLetters = (v) => {
+    if (Array.isArray(v)) return v.map((x) => String(x).trim()).filter(Boolean).slice(0, 6);
+    if (typeof v === 'string' && v.trim()) return v.split(/[,，、\s]+/).filter(Boolean).slice(0, 6);
+    return null;
+  };
   for (const item of input) {
     const type = String(item.type || '').trim();
     const rawPrice = Number(item.price);
@@ -6169,8 +6454,24 @@ function normalizeSeats(input) {  if (!Array.isArray(input) || input.length === 
     if (!allowed.includes(type)) return { error: `不支持的席别：${type || '空'}` };
     if (types.has(type)) return { error: `席别重复：${type}` };
     if (!Number.isInteger(total) || total <= 0) return { error: `${type} 座位数必须为正整数` };
+    const seat = { type, price, total };
+    if (item.letters !== undefined) {
+      const letters = parseLetters(item.letters);
+      if (!letters || !letters.length) return { error: `${type} 列字母配置无效` };
+      seat.letters = letters;
+    }
+    if (item.rowsPerCar !== undefined) {
+      const rpc = Number(item.rowsPerCar);
+      if (!Number.isInteger(rpc) || rpc < 1 || rpc > 200) return { error: `${type} 每车厢排数需为 1~200 的整数` };
+      seat.rowsPerCar = rpc;
+    }
+    if (item.deck !== undefined) {
+      const deck = String(item.deck || '').trim();
+      if (!['三', '二'].includes(deck)) return { error: `${type} 卧铺层数仅支持“三”（上中下）或“二”（上下）` };
+      seat.deck = deck;
+    }
     types.add(type);
-    list.push({ type, price, total });
+    list.push(seat);
   }
   return { list };
 }

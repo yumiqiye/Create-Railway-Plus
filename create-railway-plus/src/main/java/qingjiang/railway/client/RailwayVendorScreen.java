@@ -95,9 +95,12 @@ public class RailwayVendorScreen extends Screen implements MenuAccess<RailwayVen
     }
 
     private void openBrowser() {
-        int scale = (int) Math.max(1.0D, Minecraft.getInstance().getWindow().getGuiScale());
-        int nextWidth = Math.min(2560, pw * scale);
-        int nextHeight = Math.min(1600, ph * scale);
+        // 按帧缓冲像素建立浏览器视口，GUI 缩放取小数四舍五入，避免内部分辨率被压低后放大发糊。
+        double scale = Math.max(1.0D, Minecraft.getInstance().getWindow().getGuiScale());
+        int nextWidth = (int) Math.round(pw * scale);
+        int nextHeight = (int) Math.round(ph * scale);
+        nextWidth = Math.min(3200, Math.max(320, nextWidth));
+        nextHeight = Math.min(2000, Math.max(240, nextHeight));
         if (browser != null) {
             if (nextWidth != browserWidth || nextHeight != browserHeight) {
                 browserWidth = nextWidth;

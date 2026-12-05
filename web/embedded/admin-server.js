@@ -8,6 +8,7 @@ const path = require('path');
 
 const TICKET_PORT = Number(process.env.TICKET_PORT || 3000);
 const ADMIN_PORT = Number(process.env.ADMIN_PORT || 8001);
+const DISPATCH_PORT = Number(process.env.DISPATCH_PORT || 2217);
 const DIST_DIR = path.join(__dirname, 'admin', 'dist');
 
 const MIME = {
@@ -84,8 +85,38 @@ function proxyApi(req, res, urlPath) {
   req.pipe(upstream);
 }
 
+/**
+ * 反代内置调度台：/dispatch/** -> 127.0.0.1:DISPATCH_PORT/**（剥离 /dispatch 前缀）。
+ * 让调度台以 8001 同源内嵌，避免跨端口 iframe 与端口顺延问题。
+ */
+function proxyDispatch(req, res, urlPath) {
+  let target = urlPath.replace(/^\/dispatch/, '') || '/';
+  const upstream = http.request(
+    {
+      host: '127.0.0.1',
+      port: DISPATCH_PORT,
+      path: target,
+      method: req.method,
+      headers: req.headers,
+    },
+    (upstreamRes) => {
+      res.writeHead(upstreamRes.statusCode, upstreamRes.headers);
+      upstreamRes.pipe(res);
+    },
+  );
+  upstream.on('error', () => {
+    res.writeHead(502, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('调度台未启动');
+  });
+  req.pipe(upstream);
+}
+
 http.createServer((req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  if (url.pathname.startsWith('/dispatch')) {
+    proxyDispatch(req, res, req.url);
+    return;
+  }
   if (url.pathname.startsWith('/api/') || url.pathname === '/api') {
     proxyApi(req, res, req.url);
     return;

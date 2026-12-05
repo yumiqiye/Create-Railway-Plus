@@ -134,6 +134,9 @@
           <n-form-item label="地标颜色" path="landmarkColor">
             <n-select v-model:value="form.landmarkColor" :options="landmarkOptions" placeholder="请选择地标颜色" />
           </n-form-item>
+          <n-form-item label="铁路局" path="bureauId">
+            <n-select v-model:value="form.bureauId" :options="bureauOptions" placeholder="默认铁路局" clearable />
+          </n-form-item>
 
           <n-divider title-placement="left">经停站（拖动调整顺序）</n-divider>
           <n-form-item label="批量选择">
@@ -188,12 +191,19 @@
               <span>定员（张）</span>
               <span></span>
             </div>
-            <div v-for="(seat, index) in form.seats" :key="index" class="seat-row">
-              <n-select v-model:value="seat.type" :options="seatOptions" placeholder="席别" />
-              <n-input-number v-model:value="seat.total" :min="1" :precision="0" placeholder="定员" />
-              <n-button quaternary type="error" :disabled="form.seats.length <= 1" @click="removeSeat(index)">
-                删除
-              </n-button>
+            <div v-for="(seat, index) in form.seats" :key="index" class="seat-row-wrap">
+              <div class="seat-row">
+                <n-select v-model:value="seat.type" :options="seatOptions" placeholder="席别" />
+                <n-input-number v-model:value="seat.total" :min="1" :precision="0" placeholder="定员" />
+                <n-button quaternary type="error" :disabled="form.seats.length <= 1" @click="removeSeat(index)">
+                  删除
+                </n-button>
+              </div>
+              <div class="seat-layout">
+                <n-input v-model:value="seat.letters" placeholder="列字母，如 A,B,C；卧铺留空" maxlength="20" />
+                <n-input-number v-model:value="seat.rowsPerCar" :min="1" :max="100" :precision="0" placeholder="每车排数" />
+                <n-select v-model:value="seat.deck" :options="deckOptions" placeholder="铺位层" clearable />
+              </div>
             </div>
             <n-button dashed block @click="addSeat" :disabled="form.seats.length >= 7">+ 添加席别</n-button>
           </div>
@@ -221,9 +231,11 @@
   import {
     createTrain,
     deleteTrain,
+    getRailwayBureaus,
     getStationList,
     getTrainList,
     updateTrain,
+    type RailwayBureau,
     type StationItem,
     type TrainItem,
   } from '@/api/ticket';
@@ -238,6 +250,7 @@
   const queryDate = ref<number | null>(null);
   const trains = ref<TrainItem[]>([]);
   const stations = ref<StationItem[]>([]);
+  const bureaus = ref<RailwayBureau[]>([]);
   const showDrawer = ref(false);
   const importVisible = ref(false);
   const timetableVisible = ref(false);
@@ -297,8 +310,15 @@
     tempPlatform: '',
     runtimeNote: '',
     landmarkColor: '蓝色',
+    bureauId: '',
     stops: [] as Array<{ stationId: string; km: number | null; dwellMin: number | null }>,
-    seats: [] as Array<{ type: string | null; total: number | null }>,
+    seats: [] as Array<{
+      type: string | null;
+      total: number | null;
+      letters?: string;
+      rowsPerCar?: number | null;
+      deck?: string;
+    }>,
   });
 
   const stopPicker = ref<string[]>([]);
@@ -342,6 +362,16 @@
   const stationOptions = computed<SelectOption[]>(() =>
     stations.value.map((s) => ({ label: `${s.name}（${s.cityName || ''} · ${s.code}）`, value: s.id }))
   );
+
+  const bureauOptions = computed<SelectOption[]>(() =>
+    bureaus.value.map((b) => ({ label: b.name, value: b.id }))
+  );
+
+  const deckOptions: SelectOption[] = [
+    { label: '默认布局', value: '' },
+    { label: '三层（上/中/下）', value: '三' },
+    { label: '两层（上/下）', value: '二' },
+  ];
 
   const durationHint = computed(() => {
     const dep = form.departTime;
@@ -561,6 +591,14 @@
     }
   }
 
+  async function loadBureaus() {
+    try {
+      bureaus.value = ((await getRailwayBureaus()) as RailwayBureau[]) || [];
+    } catch (e: any) {
+      message.error(e.message || '铁路局列表加载失败');
+    }
+  }
+
   function resetFilter() {
     keyword.value = '';
     queryDate.value = null;
@@ -583,9 +621,10 @@
     form.tempPlatform = '';
     form.runtimeNote = '';
     form.landmarkColor = '蓝色';
+    form.bureauId = '';
     form.stops = [];
     stopPicker.value = [];
-    form.seats = [{ type: '二等座', total: null }];
+    form.seats = [{ type: '二等座', total: null, letters: '', rowsPerCar: null, deck: '' }];
     editingId.value = '';
     editingRow.value = null;
     formRef.value?.restoreValidation();
@@ -613,13 +652,20 @@
     form.runtimeDate = row.runtimeDate || todayKey();
     applyRuntimeForDate(row, form.runtimeDate);
     form.landmarkColor = row.landmarkColor || '蓝色';
-    form.seats = (row.seats || []).map((s) => ({ type: s.type, total: s.total }));
+    form.bureauId = row.bureauId || '';
+    form.seats = (row.seats || []).map((s) => ({
+      type: s.type,
+      total: s.total,
+      letters: Array.isArray(s.letters) ? s.letters.join(',') : s.letters || '',
+      rowsPerCar: s.rowsPerCar ?? null,
+      deck: s.deck || '',
+    }));
     formRef.value?.restoreValidation();
     showDrawer.value = true;
   }
 
   function addSeat() {
-    form.seats.push({ type: null, total: null });
+    form.seats.push({ type: null, total: null, letters: '', rowsPerCar: null, deck: '' });
   }
 
   function removeSeat(index: number) {
@@ -662,8 +708,15 @@
         tempPlatform: form.tempPlatform.trim(),
         runtimeNote: form.runtimeNote.trim(),
         landmarkColor: form.landmarkColor,
+        bureauId: form.bureauId || '',
         stops: form.stops.map((s) => ({ stationId: s.stationId, km: Number(s.km) || 0, dwellMin: s.dwellMin == null ? 0 : Number(s.dwellMin) || 0 })),
-        seats: form.seats.map((s) => ({ type: s.type, total: s.total })),
+        seats: form.seats.map((s) => ({
+          type: s.type,
+          total: s.total,
+          letters: (s.letters || '').trim() || undefined,
+          rowsPerCar: s.rowsPerCar == null ? undefined : Number(s.rowsPerCar),
+          deck: s.deck || undefined,
+        })),
       };
       try {
         if (isEdit.value) {
@@ -702,7 +755,7 @@
   }
 
   onMounted(async () => {
-    await loadStations();
+    await Promise.all([loadStations(), loadBureaus()]);
     await loadData();
   });
 </script>
@@ -912,16 +965,28 @@
 
   .seat-head {
     display: grid;
-    grid-template-columns: 1.2fr 1fr 1fr 60px;
+    grid-template-columns: 1.2fr 1fr 60px;
     gap: 10px;
     font-size: 13px;
     color: #6b7280;
   }
 
+  .seat-row-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
   .seat-row {
     display: grid;
-    grid-template-columns: 1.2fr 1fr 1fr 60px;
+    grid-template-columns: 1.2fr 1fr 60px;
     gap: 10px;
     align-items: center;
+  }
+
+  .seat-layout {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr 1fr;
+    gap: 10px;
   }
 </style>

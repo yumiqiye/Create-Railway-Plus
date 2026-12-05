@@ -53,6 +53,10 @@ public final class TicketNbt {
         return copy(stack).getCompound(ID_INFO).getString("idNo");
     }
 
+    public static String seatType(ItemStack stack) {
+        return copy(stack).getCompound(TICKET_INFO).getString("seatType");
+    }
+
     public static void writeIdentity(ItemStack card, String name, String idNo) {
         CompoundTag tag = copy(card);
         CompoundTag info = new CompoundTag();

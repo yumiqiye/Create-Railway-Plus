@@ -52,6 +52,8 @@ public final class ModItems {
             "metro_ticket", props -> new Item(props.stacksTo(16)));
     public static final DeferredItem<Item> METRO_CARD = ITEMS.registerItem(
             "metro_card", props -> new Item(props.stacksTo(1)));
+    public static final DeferredItem<Item> GATE_TOOL = ITEMS.registerItem(
+            "gate_tool", props -> new Item(props.stacksTo(1)));
 
     static {
         TABS.register("railway", () -> CreativeModeTab.builder()
@@ -74,6 +76,7 @@ public final class ModItems {
                     output.accept(ADMIN_CARD.get());
                     output.accept(METRO_TICKET.get());
                     output.accept(METRO_CARD.get());
+                    output.accept(GATE_TOOL.get());
                 })
                 .build());
     }
